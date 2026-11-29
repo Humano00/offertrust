@@ -4,10 +4,10 @@ import type { AuditLogEntry, Company, HrMember } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
-import { PageTransition, SpringButton, SpringCard } from '../components/MotionPrimitives';
+import { PageTransition, SkeletonBlock, SpringButton, SpringCard } from '../components/MotionPrimitives';
 
 export function CompanyAdminDashboard() {
-  const { user, mode, demoSignIn, refreshAuth } = useAuth();
+  const { user, mode, loading: authLoading, demoSignIn, openAuthModal, refreshAuth } = useAuth();
   const [company, setCompany] = useState<Company | null>(null);
   const [hrMembers, setHrMembers] = useState<HrMember[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -109,6 +109,15 @@ export function CompanyAdminDashboard() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="space-y-4">
+        <SkeletonBlock className="h-20" />
+        <SkeletonBlock className="h-56" />
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <PageTransition>
@@ -122,12 +131,19 @@ export function CompanyAdminDashboard() {
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Register your company domain for moderator approval, authorize HR issuers, and inspect audit logs.
           </p>
-          {mode === 'local-demo' && (
+          {mode === 'local-demo' ? (
             <SpringButton
               onClick={() => demoSignIn('admin@northstar-demo.example')}
               className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
             >
               Sign In as Demo Admin
+            </SpringButton>
+          ) : (
+            <SpringButton
+              onClick={openAuthModal}
+              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+            >
+              Sign In
             </SpringButton>
           )}
         </SpringCard>

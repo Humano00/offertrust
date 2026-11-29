@@ -407,13 +407,44 @@ export function VerificationResultPage() {
                   </div>
                 </div>
               )}
+              {result.aiAnalysis.suspiciousSignalsExplanation &&
+                result.aiAnalysis.suspiciousSignalsExplanation.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      Risk Signal Explanations
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1">
+                      {result.aiAnalysis.suspiciousSignalsExplanation.map((s, idx) => (
+                        <li key={idx}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              {result.aiAnalysis.discrepancyNotes &&
+                result.aiAnalysis.discrepancyNotes.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-bold text-amber-800 dark:text-amber-300">
+                      Discrepancy Notes
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1 text-amber-900 dark:text-amber-200">
+                      {result.aiAnalysis.discrepancyNotes.map((s, idx) => (
+                        <li key={idx}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               {result.aiAnalysis.recommendedNextSteps &&
                 result.aiAnalysis.recommendedNextSteps.length > 0 && (
-                  <ul className="list-disc pl-5 space-y-1">
-                    {result.aiAnalysis.recommendedNextSteps.map((s, idx) => (
-                      <li key={idx}>{s}</li>
-                    ))}
-                  </ul>
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      Recommended Next Steps
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1">
+                      {result.aiAnalysis.recommendedNextSteps.map((s, idx) => (
+                        <li key={idx}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
             </div>
           )}

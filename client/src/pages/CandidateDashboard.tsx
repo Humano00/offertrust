@@ -15,7 +15,7 @@ import {
 } from '../components/MotionPrimitives';
 
 export function CandidateDashboard() {
-  const { user, mode, demoSignIn, signOut } = useAuth();
+  const { user, mode, loading: authLoading, demoSignIn, openAuthModal, signOut } = useAuth();
   const navigate = useNavigate();
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [reports, setReports] = useState<FraudReport[]>([]);
@@ -37,6 +37,15 @@ export function CandidateDashboard() {
       .finally(() => setLoading(false));
   }, [user]);
 
+  if (authLoading) {
+    return (
+      <div className="space-y-4">
+        <SkeletonBlock className="h-20" />
+        <SkeletonBlock className="h-56" />
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <PageTransition>
@@ -48,12 +57,19 @@ export function CandidateDashboard() {
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Sign in with your verified email to view offers, manage private salary shares, and track reports.
           </p>
-          {mode === 'local-demo' && (
+          {mode === 'local-demo' ? (
             <SpringButton
               onClick={() => demoSignIn('candidate@offertrust.demo')}
               className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
             >
               Sign In as Demo Candidate
+            </SpringButton>
+          ) : (
+            <SpringButton
+              onClick={openAuthModal}
+              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+            >
+              Sign In
             </SpringButton>
           )}
         </SpringCard>

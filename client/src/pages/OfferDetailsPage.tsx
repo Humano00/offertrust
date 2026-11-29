@@ -9,13 +9,14 @@ import { PageTransition, SkeletonBlock, SpringCard } from '../components/MotionP
 
 export function OfferDetailsPage() {
   const { offerId } = useParams<{ offerId: string }>();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [offer, setOffer] = useState<OfferRecord | null>(null);
   const [companyStatus, setCompanyStatus] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (authLoading) return;
     if (!offerId || !user) {
       setLoading(false);
       return;
@@ -29,7 +30,9 @@ export function OfferDetailsPage() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load offer'))
       .finally(() => setLoading(false));
-  }, [offerId, user]);
+  }, [offerId, user, authLoading]);
+
+  if (authLoading || loading) return <SkeletonBlock className="h-64 max-w-3xl mx-auto" />;
 
   if (!user) {
     return (
@@ -41,7 +44,6 @@ export function OfferDetailsPage() {
     );
   }
 
-  if (loading) return <SkeletonBlock className="h-64 max-w-3xl mx-auto" />;
   if (error || !offer) {
     return (
       <div className="rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-6 text-sm text-rose-700 dark:text-rose-300">
@@ -50,17 +52,20 @@ export function OfferDetailsPage() {
     );
   }
 
+  const isCandidateOwner = offer.candidateEmailNormalized === user.email.toLowerCase();
+  const isIssuerViewer = (user.role === 'HR' || user.role === 'COMPANY_ADMIN') && !isCandidateOwner;
+
   return (
     <PageTransition className="max-w-3xl mx-auto space-y-5">
       <div className="flex items-center justify-between">
         <Link
-          to="/candidate"
+          to={isIssuerViewer ? '/hr' : '/candidate'}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Vault
+          {isIssuerViewer ? 'Back to HR Portal' : 'Back to Vault'}
         </Link>
-        {offer.status === 'ACTIVE' && (
+        {offer.status === 'ACTIVE' && isCandidateOwner && (
           <Link
             to={`/candidate/share/${offer.id}`}
             className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 hover:bg-blue-500"

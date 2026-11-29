@@ -14,6 +14,7 @@ export interface VerifiedIdentity {
 export interface AuthVerifier {
   verifyToken(token: string): Promise<VerifiedIdentity>;
   issueDemoToken?(identity: VerifiedIdentity): string;
+  deleteUser?(uid: string): Promise<void>;
 }
 
 export class AuthVerificationError extends Error {
@@ -56,6 +57,17 @@ export class FirebaseAuthVerifier implements AuthVerifier {
     } catch (err) {
       if (err instanceof AuthVerificationError) throw err;
       throw new AuthVerificationError('Firebase token verification failed.');
+    }
+  }
+
+  async deleteUser(uid: string): Promise<void> {
+    try {
+      await getAuth().deleteUser(uid);
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : '';
+      if (code === 'auth/user-not-found') return;
+      throw err;
     }
   }
 }

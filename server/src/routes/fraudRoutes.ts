@@ -2,11 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { FraudIndicatorType } from '../../../shared/types.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import { generateId } from '../security/crypto.js';
 import {
   FraudReportSchema,
+  expandDomainHierarchy,
   extractEmailDomain,
   normalizeFraudIndicator,
+  parsePaginationQuery,
 } from '../security/validators.js';
 import { StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
@@ -30,7 +33,7 @@ export function createFraudRoutes(
           ? (typeParam as FraudIndicatorType)
           : undefined;
 
-      const entries = await store.listActiveBlacklist(validType);
+      const entries = await store.listActiveBlacklist(validType, parsePaginationQuery(req.query));
       res.json({
         entries: entries.map((e) => ({
           id: e.id,
@@ -48,7 +51,7 @@ export function createFraudRoutes(
   });
 
   // Candidate: submit a fraud indicator report (enters PENDING moderation; never auto-blacklists)
-  router.post('/reports', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/reports', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
       const parsed = FraudReportSchema.safeParse(req.body);
@@ -77,10 +80,13 @@ export function createFraudRoutes(
             : '';
 
       if (domainToCheck) {
-        const company = await store.getCompanyByDomain(domainToCheck);
-        if (company && company.status === 'APPROVED') {
-          involvesVerifiedCompany = true;
-          verifiedCompanyId = company.id;
+        for (const candidateDomain of expandDomainHierarchy(domainToCheck)) {
+          const company = await store.getCompanyByDomain(candidateDomain);
+          if (company && company.status === 'APPROVED') {
+            involvesVerifiedCompany = true;
+            verifiedCompanyId = company.id;
+            break;
+          }
         }
       }
 
@@ -130,10 +136,10 @@ export function createFraudRoutes(
   });
 
   // Candidate: list own submitted reports (evidence stays private to reporter & moderators)
-  router.get('/reports/my', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.get('/reports/my', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
-      const reports = await store.listFraudReportsByReporter(user.uid);
+      const reports = await store.listFraudReportsByReporter(user.uid, parsePaginationQuery(req.query));
       res.json({ reports });
     } catch (err) {
       next(err);
@@ -143,13 +149,16 @@ export function createFraudRoutes(
   // Company Admin: view reports involving their company & submit an appeal
   router.get(
     '/company-reports',
+    noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
     async (req: AuthenticatedRequest, res, next) => {
       try {
         const company = req.activeCompany!;
-        const allReports = await store.listFraudReports();
-        const related = allReports.filter((r) => r.verifiedCompanyId === company.id);
+        const related = await store.listFraudReportsByCompany(
+          company.id,
+          parsePaginationQuery(req.query)
+        );
         res.json({
           reports: related.map((r) => ({
             id: r.id,
@@ -171,6 +180,7 @@ export function createFraudRoutes(
 
   router.post(
     '/reports/:reportId/appeal',
+    noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
     async (req: AuthenticatedRequest, res, next) => {

@@ -35,11 +35,14 @@ In local demo mode (`OFFERTRUST_MODE=local-demo`), OfferTrust uses Node's built-
 ### 1. Environment Variables
 Copy `.env.example` to `.env` and fill in your real credentials:
 - `OFFERTRUST_MODE=firebase`
+- `NODE_ENV=production` (OfferTrust refuses to boot into passwordless `local-demo` in production unless both `OFFERTRUST_MODE=local-demo` and `ALLOW_DEMO_IN_PRODUCTION=true` are explicitly set)
 - `APP_HMAC_SECRET=<strong-32-byte-random-hex>`
+- `CORS_ORIGINS=` (empty for single-origin Cloud Run deployment, or comma-separated allowed origins)
+- `TRUST_PROXY=1` (set to `1` behind Cloud Run load balancer; `false` when directly exposed)
 - `MODERATOR_EMAIL_ALLOWLIST=<your-moderator-email@yourdomain.com>`
 - `GOOGLE_APPLICATION_CREDENTIALS=/path/to/serviceAccount.json` (or `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`)
 - `GEMINI_API_KEY=<your-gemini-api-key>` (backend-only; never prefix with `VITE_`)
-- `VITE_FIREBASE_*` for Firebase Web SDK sign-in in `client/src/context/AuthContext.tsx`
+- `VITE_FIREBASE_*` for Firebase Web SDK sign-in (`client/src/lib/firebaseClient.ts`)
 
 ### 2. Deploy Firestore Security Rules & Indexes
 OfferTrust denies all direct client-side Firestore access (`firestore.rules`) so every read/write is authorized through the Express backend using the Firebase Admin SDK:

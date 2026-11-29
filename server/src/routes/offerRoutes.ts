@@ -8,12 +8,20 @@ import type {
 } from '../../../shared/types.js';
 import { config } from '../config.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
-import { computeRecordHmac, generateId, verifyRecordHmac } from '../security/crypto.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
+import {
+  computeCompanyHmac,
+  computeOfferHmac,
+  generateId,
+  verifyRecordHmac,
+} from '../security/crypto.js';
 import { PdfValidationError, inspectAndHashPdf } from '../security/pdf.js';
 import {
+  OfferIssueBaseSchema,
   OfferIssueSchema,
   normalizeDomain,
   normalizeEmail,
+  parsePaginationQuery,
   validateOfferDates,
 } from '../security/validators.js';
 import { runRiskAndAiPipeline, type AiAnalyzer } from '../services/riskDetection.js';
@@ -39,6 +47,7 @@ export function createOfferRoutes(
   verifyLimiter: ReturnType<typeof import('express-rate-limit').default>
 ) {
   const router = Router();
+  router.use(noStoreMiddleware);
 
   function getMulterFile(req: AuthenticatedRequest): Buffer | null {
     return req.file?.buffer ?? null;
@@ -76,7 +85,7 @@ export function createOfferRoutes(
           return;
         }
 
-        const pdfMeta = await inspectAndHashPdf(pdfBuffer);
+        const pdfMeta = await inspectAndHashPdf(pdfBuffer, { skipTextExtraction: true });
         const now = new Date().toISOString();
         const offerId = generateId('offer');
         const candidateEmailNormalized = normalizeEmail(parsedBody.data.candidateEmail);
@@ -120,10 +129,16 @@ export function createOfferRoutes(
               createdAt: now,
             },
           ],
-          integrityHmac: computeRecordHmac(config.hmacSecret, {
+          integrityHmac: computeOfferHmac(config.hmacSecret, {
             id: offerId,
+            companyId: company.id,
             offerReference: parsedBody.data.offerReference,
+            candidateEmailNormalized,
+            currentVersion: 1,
             currentPdfSha256: pdfMeta.sha256,
+            status: 'ACTIVE',
+            issuanceDate: parsedBody.data.issuanceDate,
+            expiryDate: parsedBody.data.expiryDate,
           }),
           createdAt: now,
           updatedAt: now,
@@ -187,7 +202,7 @@ export function createOfferRoutes(
           return;
         }
 
-        const parsedBody = OfferIssueSchema.partial().safeParse(req.body);
+        const parsedBody = OfferIssueBaseSchema.partial().safeParse(req.body);
         if (!parsedBody.success) {
           res.status(400).json({ error: 'Invalid revision fields.', details: parsedBody.error.flatten() });
           return;
@@ -201,7 +216,17 @@ export function createOfferRoutes(
           return;
         }
 
-        const pdfMeta = await inspectAndHashPdf(pdfBuffer);
+        const nextBaseSalary = parsedBody.data.baseSalary ?? existing.baseSalary;
+        const nextCtc = parsedBody.data.ctc ?? existing.ctc;
+        if (nextCtc < nextBaseSalary) {
+          res.status(400).json({
+            error: 'Total CTC cannot be less than base salary.',
+            code: 'INVALID_COMPENSATION',
+          });
+          return;
+        }
+
+        const pdfMeta = await inspectAndHashPdf(pdfBuffer, { skipTextExtraction: true });
         const now = new Date().toISOString();
         const nextVersionNum = existing.currentVersion + 1;
 
@@ -209,13 +234,13 @@ export function createOfferRoutes(
           version: nextVersionNum,
           pdfSha256: pdfMeta.sha256,
           roleTitle: parsedBody.data.roleTitle ?? existing.roleTitle,
-          baseSalary: parsedBody.data.baseSalary ?? existing.baseSalary,
+          baseSalary: nextBaseSalary,
           bonus: parsedBody.data.bonus ?? existing.bonus,
-          ctc: parsedBody.data.ctc ?? existing.ctc,
+          ctc: nextCtc,
           currency: (parsedBody.data.currency ?? existing.currency).toUpperCase(),
           joiningDate: parsedBody.data.joiningDate ?? existing.joiningDate,
-          issuanceDate: parsedBody.data.issuanceDate ?? existing.issuanceDate,
-          expiryDate: parsedBody.data.expiryDate ?? existing.expiryDate,
+          issuanceDate: nextIssuanceDate,
+          expiryDate: nextExpiryDate,
           issuedByUid: issuer.uid,
           issuedByEmail: issuer.email,
           revisionReason: parsedBody.data.revisionReason || 'Updated offer terms issued by HR.',
@@ -227,10 +252,16 @@ export function createOfferRoutes(
           companyId: company.id,
           newVersion,
           updatedOfferFields: {
-            integrityHmac: computeRecordHmac(config.hmacSecret, {
+            integrityHmac: computeOfferHmac(config.hmacSecret, {
               id: offerId,
+              companyId: company.id,
               offerReference: existing.offerReference,
+              candidateEmailNormalized: existing.candidateEmailNormalized,
+              currentVersion: nextVersionNum,
               currentPdfSha256: pdfMeta.sha256,
+              status: 'ACTIVE',
+              issuanceDate: nextIssuanceDate,
+              expiryDate: nextExpiryDate,
             }),
           },
           auditLog: {
@@ -322,6 +353,17 @@ export function createOfferRoutes(
     }
   );
 
+  async function syncExpiredOffers(offers: OfferRecord[]): Promise<OfferRecord[]> {
+    const today = new Date().toISOString().slice(0, 10);
+    return Promise.all(
+      offers.map((offer) =>
+        offer.status === 'ACTIVE' && offer.expiryDate < today
+          ? store.markOfferExpiredIfNeeded(offer.id, offer).then((updated) => updated || offer)
+          : Promise.resolve(offer)
+      )
+    );
+  }
+
   // HR / Company Admin: list issued offers for their company
   router.get(
     '/issued',
@@ -330,8 +372,8 @@ export function createOfferRoutes(
     async (req: AuthenticatedRequest, res, next) => {
       try {
         const company = req.activeCompany!;
-        const offers = await store.listOffersByCompany(company.id);
-        res.json({ offers });
+        const offers = await store.listOffersByCompany(company.id, parsePaginationQuery(req.query));
+        res.json({ offers: await syncExpiredOffers(offers) });
       } catch (err) {
         next(err);
       }
@@ -342,11 +384,11 @@ export function createOfferRoutes(
   router.get('/my', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
-      const offers = await store.listOffersByCandidateEmail(user.email.toLowerCase());
-      const checked = await Promise.all(
-        offers.map(async (o) => (await store.markOfferExpiredIfNeeded(o.id)) || o)
+      const offers = await store.listOffersByCandidateEmail(
+        user.email.toLowerCase(),
+        parsePaginationQuery(req.query)
       );
-      res.json({ offers: checked });
+      res.json({ offers: await syncExpiredOffers(offers) });
     } catch (err) {
       next(err);
     }
@@ -420,45 +462,81 @@ export function createOfferRoutes(
         let matchedOffer: OfferRecord | null = null;
         let companyStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED' = 'PENDING';
 
+        const hmacCheckEnabled = Boolean(process.env.APP_HMAC_SECRET) || config.nodeEnv === 'production';
+
         // 1. Exact SHA-256 lookup across all versions
         const versionMatch = await store.findOfferVersionBySha256(pdfMeta.sha256);
 
         if (versionMatch) {
-          matchedOffer =
-            (await store.markOfferExpiredIfNeeded(versionMatch.offer.id)) || versionMatch.offer;
-          const company = await store.getCompanyById(matchedOffer.companyId);
+          const [expChecked, company, issuerHr, issuerUser] = await Promise.all([
+            store.markOfferExpiredIfNeeded(versionMatch.offer.id, versionMatch.offer),
+            store.getCompanyById(versionMatch.offer.companyId),
+            store.getHrMember(versionMatch.offer.companyId, versionMatch.offer.issuedByUid),
+            req.user && req.user.uid === versionMatch.offer.issuedByUid
+              ? Promise.resolve(req.user)
+              : store.getUserByUid(versionMatch.offer.issuedByUid),
+          ]);
+          matchedOffer = expChecked || versionMatch.offer;
           companyStatus = company?.status ?? 'SUSPENDED';
-
-          const issuerHr = await store.getHrMember(matchedOffer.companyId, matchedOffer.issuedByUid);
-          const issuerUser = await store.getUserByUid(matchedOffer.issuedByUid);
+          const isCompanyAdminIssuer = Boolean(
+            company &&
+              company.adminUid === matchedOffer.issuedByUid &&
+              issuerUser &&
+              issuerUser.role === 'COMPANY_ADMIN' &&
+              issuerUser.companyId === company.id
+          );
           const hrSuspended =
-            issuerUser?.role === 'HR' &&
-            (!issuerHr || issuerHr.status !== 'ACTIVE' || issuerUser.hrStatus !== 'ACTIVE');
+            !isCompanyAdminIssuer &&
+            (!issuerHr ||
+              issuerHr.status !== 'ACTIVE' ||
+              !issuerUser ||
+              issuerUser.role !== 'HR' ||
+              issuerUser.hrStatus !== 'ACTIVE');
 
-          const hmacCheckEnabled = Boolean(process.env.APP_HMAC_SECRET);
-          const integrityFailed =
-            hmacCheckEnabled &&
-            matchedOffer.integrityHmac &&
-            !verifyRecordHmac(
+          const companyIntegrityOk =
+            !hmacCheckEnabled ||
+            (company &&
+              verifyRecordHmac(
+                config.hmacSecret,
+                {
+                  type: 'COMPANY_V1',
+                  id: company.id,
+                  domain: company.domain.toLowerCase(),
+                  status: company.status,
+                  adminUid: company.adminUid,
+                },
+                company.integrityHmac
+              ));
+
+          const offerIntegrityOk =
+            !hmacCheckEnabled ||
+            verifyRecordHmac(
               config.hmacSecret,
               {
+                type: 'OFFER_V1',
                 id: matchedOffer.id,
+                companyId: matchedOffer.companyId,
                 offerReference: matchedOffer.offerReference,
+                candidateEmailNormalized: matchedOffer.candidateEmailNormalized,
+                currentVersion: matchedOffer.currentVersion,
                 currentPdfSha256: matchedOffer.currentPdfSha256,
+                status: matchedOffer.status,
+                issuanceDate: matchedOffer.issuanceDate,
+                expiryDate: matchedOffer.expiryDate,
               },
               matchedOffer.integrityHmac
             );
 
-          if (integrityFailed) {
+          if (!companyIntegrityOk || !offerIntegrityOk) {
             verdict = 'ISSUER_SUSPENDED';
             explanation =
-              'Offer record failed server-side integrity verification. Contact OfferTrust support.';
+              'Offer or issuer record failed server-side integrity verification. Contact OfferTrust support.';
           } else if (companyStatus !== 'APPROVED' || hrSuspended) {
             verdict = 'ISSUER_SUSPENDED';
             explanation =
               companyStatus !== 'APPROVED'
                 ? `The issuing company's verification status is currently ${companyStatus}.`
-                : 'The HR account that issued this offer is currently suspended.';
+                : 'The HR account that issued this offer is currently suspended or deactivated.';
           } else if (matchedOffer.status === 'REVOKED') {
             verdict = 'REVOKED';
             explanation =
@@ -474,15 +552,16 @@ export function createOfferRoutes(
             explanation =
               'Exact SHA-256 cryptographic hash matches an active offer record issued by an approved employer.';
           }
-        } else if (offerReference) {
-          // 2. Reference lookup ONLY to inform NOT_ORIGINAL — never grants VERIFIED!
-          const refOffer = await store.getOfferByReference(
-            offerReference,
-            companyDomain || undefined
-          );
+        } else if (offerReference && companyDomain) {
+          // 2. Scoped Reference + Company Domain lookup ONLY to inform NOT_ORIGINAL — never grants VERIFIED
+          //    and never leaks company/date metadata unless exact hash matched or authenticated owner.
+          const refOffer = await store.getOfferByReference(offerReference, companyDomain);
           if (refOffer) {
-            matchedOffer = (await store.markOfferExpiredIfNeeded(refOffer.id)) || refOffer;
-            const company = await store.getCompanyById(matchedOffer.companyId);
+            const [expChecked, company] = await Promise.all([
+              store.markOfferExpiredIfNeeded(refOffer.id, refOffer),
+              store.getCompanyById(refOffer.companyId),
+            ]);
+            matchedOffer = expChecked || refOffer;
             companyStatus = company?.status ?? 'SUSPENDED';
 
             if (matchedOffer.status === 'REVOKED') {
@@ -492,14 +571,16 @@ export function createOfferRoutes(
             } else {
               verdict = 'NOT_ORIGINAL';
               explanation =
-                'An offer record exists for the supplied reference, but the uploaded PDF SHA-256 hash does NOT match the issuer’s record. Note: Re-saving, printing to PDF, or adding annotations alters the file hash and does not automatically prove fraud — ask HR to verify or resend the original file.';
+                'An offer record exists for the supplied reference and domain, but the uploaded PDF SHA-256 hash does NOT match the issuer’s record. Note: Re-saving, printing to PDF, or adding annotations alters the file hash and does not automatically prove fraud — ask HR to verify or resend the original file.';
             }
           }
         }
 
         if (verdict === 'UNVERIFIED') {
           coldStartGuidance =
-            'UNVERIFIED does not automatically mean this offer is fraudulent. Most employers are not yet registered on OfferTrust. You can review deterministic risk checks below or invite the employer to register.';
+            offerReference && !companyDomain
+              ? 'UNVERIFIED: When checking by offer reference, also provide the employer’s corporate domain. Note that UNVERIFIED does not automatically mean fraudulent — many employers are not yet registered.'
+              : 'UNVERIFIED does not automatically mean this offer is fraudulent. Most employers are not yet registered on OfferTrust. You can review deterministic risk checks below or invite the employer to register.';
         }
 
         const isAuthorizedOwner = Boolean(
@@ -507,6 +588,8 @@ export function createOfferRoutes(
             req.user &&
             req.user.email.toLowerCase() === matchedOffer.candidateEmailNormalized
         );
+
+        const canExposeRecordSummary = Boolean(versionMatch) || isAuthorizedOwner;
 
         const riskResult = await runRiskAndAiPipeline({
           store,
@@ -518,7 +601,7 @@ export function createOfferRoutes(
           includeAi,
         });
 
-        // Never leak candidate PII, salary, or issuer emails to unauthenticated or non-owner callers!
+        // Never leak candidate PII, salary, or unauthenticated issuer metadata!
         const response: VerificationResultResponse = {
           verdict,
           explanation,
@@ -530,25 +613,12 @@ export function createOfferRoutes(
           publicRecordSummary:
             matchedOffer && verdict !== 'UNVERIFIED'
               ? {
-                  // Only include non-PII company/status info if verified by exact hash OR owner
-                  companyName:
-                    verdict !== 'NOT_ORIGINAL' || isAuthorizedOwner
-                      ? matchedOffer.companyName
-                      : undefined,
+                  companyName: canExposeRecordSummary ? matchedOffer.companyName : undefined,
                   status: matchedOffer.status,
                   companyStatus,
-                  issuanceDate:
-                    verdict !== 'NOT_ORIGINAL' || isAuthorizedOwner
-                      ? matchedOffer.issuanceDate
-                      : undefined,
-                  expiryDate:
-                    verdict !== 'NOT_ORIGINAL' || isAuthorizedOwner
-                      ? matchedOffer.expiryDate
-                      : undefined,
-                  currentVersion:
-                    verdict !== 'NOT_ORIGINAL' || isAuthorizedOwner
-                      ? matchedOffer.currentVersion
-                      : undefined,
+                  issuanceDate: canExposeRecordSummary ? matchedOffer.issuanceDate : undefined,
+                  expiryDate: canExposeRecordSummary ? matchedOffer.expiryDate : undefined,
+                  currentVersion: canExposeRecordSummary ? matchedOffer.currentVersion : undefined,
                   isDemo: matchedOffer.isDemo,
                 }
               : undefined,

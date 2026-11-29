@@ -8,13 +8,17 @@ import type {
   FraudReportStatus,
   HrMember,
   HrStatus,
-  OfferLifecycleStatus,
   OfferRecord,
   OfferVersion,
   SalaryShare,
   UserProfile,
   UserRole,
 } from '../../../shared/types.js';
+
+export interface ListPaginationOptions {
+  limit?: number;
+  offset?: number;
+}
 
 export interface StoredSalaryShare extends SalaryShare {
   tokenHash: string;
@@ -48,6 +52,7 @@ export interface DataStore {
   getUserByUid(uid: string): Promise<UserProfile | null>;
   getUserByEmail(email: string): Promise<UserProfile | null>;
   upsertUser(user: UserProfile): Promise<UserProfile>;
+  migrateUserUid(oldUid: string, newUid: string): Promise<UserProfile>;
   updateUserRoleAndCompany(
     uid: string,
     role: UserRole,
@@ -59,7 +64,7 @@ export interface DataStore {
   createCompanyRegistration(company: Company, adminUser: UserProfile, auditLog: AuditLogEntry): Promise<Company>;
   getCompanyById(companyId: string): Promise<Company | null>;
   getCompanyByDomain(domain: string): Promise<Company | null>;
-  listCompanies(status?: CompanyStatus): Promise<Company[]>;
+  listCompanies(status?: CompanyStatus, pagination?: ListPaginationOptions): Promise<Company[]>;
   moderateCompany(
     companyId: string,
     status: CompanyStatus,
@@ -69,7 +74,7 @@ export interface DataStore {
   ): Promise<Company>;
 
   // HR Members
-  listHrMembers(companyId: string): Promise<HrMember[]>;
+  listHrMembers(companyId: string, pagination?: ListPaginationOptions): Promise<HrMember[]>;
   getHrMember(companyId: string, uid: string): Promise<HrMember | null>;
   inviteOrAuthorizeHr(member: HrMember, userProfile: UserProfile, auditLog: AuditLogEntry): Promise<HrMember>;
   updateHrStatus(
@@ -86,17 +91,20 @@ export interface DataStore {
   getOfferById(offerId: string): Promise<OfferRecord | null>;
   getOfferBySha256(sha256: string): Promise<OfferRecord | null>;
   getOfferByReference(offerReference: string, companyDomain?: string): Promise<OfferRecord | null>;
-  listOffersByCompany(companyId: string): Promise<OfferRecord[]>;
-  listOffersByCandidateEmail(emailNormalized: string): Promise<OfferRecord[]>;
+  listOffersByCompany(companyId: string, pagination?: ListPaginationOptions): Promise<OfferRecord[]>;
+  listOffersByCandidateEmail(
+    emailNormalized: string,
+    pagination?: ListPaginationOptions
+  ): Promise<OfferRecord[]>;
   findOfferVersionBySha256(sha256: string): Promise<{ offer: OfferRecord; version: OfferVersion } | null>;
-  markOfferExpiredIfNeeded(offerId: string): Promise<OfferRecord | null>;
+  markOfferExpiredIfNeeded(offerId: string, knownOffer?: OfferRecord): Promise<OfferRecord | null>;
 
   // Salary Shares
   createSalaryShare(share: StoredSalaryShare, auditLog: AuditLogEntry): Promise<StoredSalaryShare>;
   getSalaryShareById(shareId: string): Promise<StoredSalaryShare | null>;
   getSalaryShareByTokenHash(tokenHash: string): Promise<StoredSalaryShare | null>;
-  listSharesForOffer(offerId: string): Promise<StoredSalaryShare[]>;
-  listSharesByOwner(ownerUid: string): Promise<StoredSalaryShare[]>;
+  listSharesForOffer(offerId: string, pagination?: ListPaginationOptions): Promise<StoredSalaryShare[]>;
+  listSharesByOwner(ownerUid: string, pagination?: ListPaginationOptions): Promise<StoredSalaryShare[]>;
   revokeShare(shareId: string, ownerUid: string, auditLog: AuditLogEntry): Promise<StoredSalaryShare>;
   recordShareAccess(shareId: string, accessedAt: string): Promise<void>;
   purgeExpiredShares(cutoffIso: string, auditLog: AuditLogEntry): Promise<number>;
@@ -108,8 +116,15 @@ export interface DataStore {
   // Fraud Reports & Blacklist
   createFraudReport(report: FraudReport, auditLog: AuditLogEntry): Promise<FraudReport>;
   getFraudReportById(reportId: string): Promise<FraudReport | null>;
-  listFraudReports(status?: FraudReportStatus): Promise<FraudReport[]>;
-  listFraudReportsByReporter(reporterUid: string): Promise<FraudReport[]>;
+  listFraudReports(status?: FraudReportStatus, pagination?: ListPaginationOptions): Promise<FraudReport[]>;
+  listFraudReportsByReporter(
+    reporterUid: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]>;
+  listFraudReportsByCompany(
+    verifiedCompanyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]>;
   moderateFraudReport(params: {
     reportId: string;
     status: 'APPROVED' | 'REJECTED';
@@ -124,8 +139,11 @@ export interface DataStore {
     auditLog: AuditLogEntry
   ): Promise<FraudReport>;
 
-  listActiveBlacklist(type?: FraudIndicatorType): Promise<BlacklistEntry[]>;
-  listAllBlacklistEntries(): Promise<BlacklistEntry[]>;
+  listActiveBlacklist(
+    type?: FraudIndicatorType,
+    pagination?: ListPaginationOptions
+  ): Promise<BlacklistEntry[]>;
+  listAllBlacklistEntries(pagination?: ListPaginationOptions): Promise<BlacklistEntry[]>;
   findBlacklistMatches(indicators: { type: FraudIndicatorType; normalizedValue: string }[]): Promise<BlacklistEntry[]>;
   reviewBlacklistEntry(
     entryId: string,
@@ -136,5 +154,10 @@ export interface DataStore {
 
   // Audit logs
   appendAuditLog(entry: AuditLogEntry): Promise<void>;
-  listAuditLogs(filter?: { companyId?: string; limit?: number }): Promise<AuditLogEntry[]>;
+  listAuditLogs(filter?: {
+    companyId?: string;
+    action?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AuditLogEntry[]>;
 }

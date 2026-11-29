@@ -241,6 +241,81 @@ export function LandingPage() {
         </StaggerItem>
       </StaggerList>
 
+      {/* Commercial 3-Step Workflow + CTA */}
+      <SpringCard className="p-7 sm:p-8 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+              How OfferTrust Works
+            </div>
+            <h2 className="text-2xl font-extrabold text-slate-950 dark:text-white">
+              End-to-end offer integrity from HR issuance to salary sharing
+            </h2>
+          </div>
+          <Link
+            to="/security"
+            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            Explore security architecture →
+          </Link>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          {[
+            {
+              step: '01',
+              title: 'Moderator-Approved Issuance',
+              body: 'Employers register a corporate domain, pass human moderator review, authorize active HR seats, and record each offer PDF’s SHA-256 fingerprint.',
+            },
+            {
+              step: '02',
+              title: 'Zero-Storage Candidate Check',
+              body: 'Candidates upload their received PDF. OfferTrust matches the exact binary hash without permanently storing PDFs and runs deterministic scam rules.',
+            },
+            {
+              step: '03',
+              title: 'Selective Compensation Proof',
+              body: 'Verified candidates disclose individual fields (such as base salary or role) via 256-bit expiring links that stay bound to the active offer version.',
+            },
+          ].map((item) => (
+            <div key={item.step} className="ot-subcard p-5 space-y-2">
+              <span className="font-mono text-xs font-bold text-blue-600 dark:text-cyan-400">
+                STEP {item.step}
+              </span>
+              <h3 className="text-sm font-bold text-slate-950 dark:text-white">{item.title}</h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                {item.body}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-2xl border border-blue-500/25 bg-blue-600/6 dark:bg-blue-500/10 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-sm font-bold text-slate-950 dark:text-white">
+              Ready to verify a job offer or register your hiring team?
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-400">
+              Free forever for job seekers. Corporate verification takes minutes to request.
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/company-admin"
+              className="rounded-full border border-slate-300 dark:border-white/15 bg-white dark:bg-white/[0.06] px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-white/[0.1]"
+            >
+              Register Employer
+            </Link>
+            <Link
+              to="/pricing"
+              className="rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+            >
+              View Plans →
+            </Link>
+          </div>
+        </div>
+      </SpringCard>
+
       {/* Demo Quick-Start Bar */}
       {mode === 'local-demo' && demoInfo && (
         <SpringCard className="p-6 space-y-5 border-amber-300/60 dark:border-amber-500/20">

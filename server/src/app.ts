@@ -4,13 +4,14 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cors from 'cors';
 import helmet from 'helmet';
 import multer from 'multer';
-import { config } from './config.js';
+import { assertRuntimeConfig, config } from './config.js';
 import {
   FirebaseAuthVerifier,
   LocalDemoAuthVerifier,
   type AuthVerifier,
 } from './auth/authProvider.js';
 import { createAuthMiddleware } from './middleware/auth.js';
+import { createCompressionMiddleware } from './middleware/compression.js';
 import { createRateLimiters, type RateLimitConfig } from './middleware/rateLimit.js';
 import { createAuthRoutes } from './routes/authRoutes.js';
 import { createCompanyRoutes } from './routes/companyRoutes.js';
@@ -34,6 +35,10 @@ export interface AppDependencies {
 }
 
 export async function createApp(deps?: AppDependencies) {
+  if (!deps?.store && !deps?.verifier) {
+    assertRuntimeConfig();
+  }
+
   const store: DataStore =
     deps?.store ??
     (config.mode === 'firebase'
@@ -57,14 +62,47 @@ export async function createApp(deps?: AppDependencies) {
   const limiters = createRateLimiters(deps?.rateLimits);
 
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', config.trustProxy);
 
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", 'https://apis.google.com', 'https://www.gstatic.com'],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          connectSrc: [
+            "'self'",
+            'https://identitytoolkit.googleapis.com',
+            'https://securetoken.googleapis.com',
+            'https://www.googleapis.com',
+          ],
+          frameSrc: ["'self'", 'https://*.firebaseapp.com', 'https://accounts.google.com'],
+          imgSrc: ["'self'", 'data:', 'https:'],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
     })
   );
-  app.use(cors());
+
+  const corsOrigin =
+    config.corsOrigins.length > 0
+      ? config.corsOrigins
+      : config.nodeEnv === 'production'
+        ? false
+        : [
+            'http://localhost:5173',
+            'http://localhost:8080',
+            'http://127.0.0.1:5173',
+            'http://127.0.0.1:8080',
+          ];
+
+  app.use(cors({ origin: corsOrigin }));
+  app.use(createCompressionMiddleware());
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', limiters.generalLimiter);
 
@@ -88,12 +126,31 @@ export async function createApp(deps?: AppDependencies) {
   // Serve built frontend in production / single-app deployment
   const clientDistDir = path.resolve(process.cwd(), 'client', 'dist');
   if (fs.existsSync(clientDistDir)) {
-    app.use(express.static(clientDistDir));
+    const hashedAssetRe = /[\\/]assets[\\/].*-[A-Za-z0-9_-]{6,}\.(?:js|css|mjs|woff2?|svg|png|jpg|jpeg|webp)$/i;
+    app.use(
+      express.static(clientDistDir, {
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          if (hashedAssetRe.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            filePath.endsWith(`${path.sep}index.html`) ||
+            filePath.endsWith(`${path.sep}theme-init.js`)
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      })
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(clientDistDir, 'index.html'));
     });
   }

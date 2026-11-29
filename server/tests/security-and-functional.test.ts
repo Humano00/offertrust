@@ -841,3 +841,609 @@ test('18. Offer issuance rejects expiryDate earlier than issuanceDate', async ()
     .expect(400);
   assert.equal(badRes.body.code, 'INVALID_DATES');
 });
+
+test('19. Scoped reference lookup blocks unscoped enumeration and prevents REVOKED metadata leaks', async () => {
+  const { app } = await createTestContext();
+  const blankPdf = await makeMultiPagePdf(1);
+
+  // Guessing reference WITHOUT companyDomain returns UNVERIFIED (blocks cross-company enumeration)
+  const unscopedRes = await request(app)
+    .post('/api/offers/verify')
+    .field('offerReference', 'NS-2026-8802')
+    .attach('pdf', blankPdf, 'blank.pdf')
+    .expect(200);
+  assert.equal(unscopedRes.body.verdict, 'UNVERIFIED');
+  assert.equal(unscopedRes.body.publicRecordSummary, undefined);
+
+  // Scoped lookup for REVOKED offer with wrong PDF must NOT leak companyName, dates, or version
+  const scopedRevoked = await request(app)
+    .post('/api/offers/verify')
+    .field('offerReference', 'NS-2026-8802')
+    .field('companyDomain', 'northstar-demo.example')
+    .attach('pdf', blankPdf, 'blank.pdf')
+    .expect(200);
+  assert.equal(scopedRevoked.body.verdict, 'REVOKED');
+  assert.equal(scopedRevoked.body.publicRecordSummary?.companyName, undefined);
+  assert.equal(scopedRevoked.body.publicRecordSummary?.issuanceDate, undefined);
+  assert.equal(scopedRevoked.body.publicRecordSummary?.expiryDate, undefined);
+  assert.equal(scopedRevoked.body.publicRecordSummary?.currentVersion, undefined);
+});
+
+test('20. Rejected company frees domain for re-registration and Admin cannot demote self via HR invite', async () => {
+  const { app, loginAs } = await createTestContext();
+  const firstUserToken = await loginAs('squatter@reclaim-corp.example', 'First Applicant');
+  const modToken = await loginAs('moderator@offertrust.demo');
+
+  const firstReg = await request(app)
+    .post('/api/companies/register')
+    .set('Authorization', `Bearer ${firstUserToken}`)
+    .send({
+      name: 'Reclaim Corp Draft',
+      domain: 'reclaim-corp.example',
+      registrationEmail: 'squatter@reclaim-corp.example',
+      website: 'https://reclaim-corp.example',
+    })
+    .expect(201);
+
+  // Moderator rejects registration -> releases domain and returns applicant to CANDIDATE
+  await request(app)
+    .post(`/api/moderator/companies/${firstReg.body.company.id}/moderate`)
+    .set('Authorization', `Bearer ${modToken}`)
+    .send({ status: 'REJECTED', reason: 'Missing corporate documentation.' })
+    .expect(200);
+
+  const realAdminToken = await loginAs('admin@reclaim-corp.example', 'Real Admin');
+  const secondReg = await request(app)
+    .post('/api/companies/register')
+    .set('Authorization', `Bearer ${realAdminToken}`)
+    .send({
+      name: 'Reclaim Corp Inc',
+      domain: 'reclaim-corp.example',
+      registrationEmail: 'admin@reclaim-corp.example',
+      website: 'https://reclaim-corp.example',
+    })
+    .expect(201);
+  assert.equal(secondReg.body.company.status, 'PENDING');
+
+  // Approve new registration
+  await request(app)
+    .post(`/api/moderator/companies/${secondReg.body.company.id}/moderate`)
+    .set('Authorization', `Bearer ${modToken}`)
+    .send({ status: 'APPROVED', reason: 'Verified legitimate admin.' })
+    .expect(200);
+
+  // Company Admin cannot overwrite their own role to HR
+  const selfInvite = await request(app)
+    .post('/api/companies/hr')
+    .set('Authorization', `Bearer ${realAdminToken}`)
+    .send({ email: 'admin@reclaim-corp.example', displayName: 'Self' })
+    .expect(409);
+  assert.equal(selfInvite.body.code, 'ROLE_CONFLICT');
+});
+
+test('21. Deleted HR issuer invalidates issued offers as ISSUER_SUSPENDED and frees HR email', async () => {
+  const { app, loginAs } = await createTestContext();
+  const adminToken = await loginAs('admin@northstar-demo.example');
+  const tempHrEmail = 'temp-hr@northstar-demo.example';
+
+  await request(app)
+    .post('/api/companies/hr')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ email: tempHrEmail, displayName: 'Temp HR' })
+    .expect(201);
+
+  const tempHrToken = await loginAs(tempHrEmail);
+  const pdf = await generateSampleOfferPdf({
+    companyName: 'Northstar Systems (DEMO)',
+    companyDomain: 'northstar-demo.example',
+    offerReference: 'NS-2026-DELHR',
+    candidateName: 'Maya Singh',
+    candidateEmail: 'maya@example.com',
+    roleTitle: 'QA Lead',
+    baseSalary: 'USD 110,000',
+    bonus: 'USD 10,000',
+    ctc: 'USD 120,000',
+    joiningDate: '2027-02-01',
+    issuanceDate: '2026-11-29',
+    expiryDate: '2027-03-01',
+    hrEmail: tempHrEmail,
+  });
+
+  await request(app)
+    .post('/api/offers')
+    .set('Authorization', `Bearer ${tempHrToken}`)
+    .field('offerReference', 'NS-2026-DELHR')
+    .field('candidateName', 'Maya Singh')
+    .field('candidateEmail', 'maya@example.com')
+    .field('roleTitle', 'QA Lead')
+    .field('baseSalary', '110000')
+    .field('bonus', '10000')
+    .field('ctc', '120000')
+    .field('currency', 'USD')
+    .field('joiningDate', '2027-02-01')
+    .field('issuanceDate', '2026-11-29')
+    .field('expiryDate', '2027-03-01')
+    .attach('pdf', pdf, 'delhr.pdf')
+    .expect(201);
+
+  // Temp HR deletes their own account -> offer verification must return ISSUER_SUSPENDED
+  await request(app)
+    .delete('/api/auth/me')
+    .set('Authorization', `Bearer ${tempHrToken}`)
+    .expect(200);
+
+  const afterDel = await request(app)
+    .post('/api/offers/verify')
+    .attach('pdf', pdf, 'delhr.pdf')
+    .expect(200);
+  assert.equal(afterDel.body.verdict, 'ISSUER_SUSPENDED');
+
+  // Admin can cleanly re-invite the same corporate email afterward
+  await request(app)
+    .post('/api/companies/hr')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ email: tempHrEmail, displayName: 'Temp HR Reinvited' })
+    .expect(201);
+});
+
+test('22. Overturned fraud report deactivates blacklist entry and subdomain blacklist lookup matches parent domain', async () => {
+  const { app, loginAs } = await createTestContext();
+  const candToken = await loginAs('candidate@offertrust.demo');
+  const modToken = await loginAs('moderator@offertrust.demo');
+
+  const rep = await request(app)
+    .post('/api/fraud/reports')
+    .set('Authorization', `Bearer ${candToken}`)
+    .send({
+      indicatorType: 'DOMAIN',
+      rawValue: 'bad-agency.example',
+      description: 'Fake recruiting portal requesting deposits.',
+      evidenceSummary: 'PDF and sender headers preserved.',
+    })
+    .expect(201);
+
+  await request(app)
+    .post(`/api/moderator/fraud-reports/${rep.body.report.id}/moderate`)
+    .set('Authorization', `Bearer ${modToken}`)
+    .send({ decision: 'APPROVE', reason: 'Confirmed advance-fee domain.' })
+    .expect(200);
+
+  // Subdomain sender should still trigger blacklist match for bad-agency.example
+  const blankPdf = await makeMultiPagePdf(1);
+  const subVerify = await request(app)
+    .post('/api/offers/verify')
+    .field('senderEmail', 'hr@careers.bad-agency.example')
+    .attach('pdf', blankPdf, 'sub.pdf')
+    .expect(200);
+  assert.ok(subVerify.body.blacklistMatches.some((m: { normalizedValue: string }) => m.normalizedValue === 'bad-agency.example'));
+
+  // Re-moderating the overturned report to REJECT deactivates the linked blacklist entry
+  await request(app)
+    .post(`/api/moderator/fraud-reports/${rep.body.report.id}/moderate`)
+    .set('Authorization', `Bearer ${modToken}`)
+    .send({ decision: 'REJECT', reason: 'Overturned following appeal verification.' })
+    .expect(200);
+
+  const publicBl = await request(app).get('/api/fraud/blacklist').expect(200);
+  assert.equal(
+    publicBl.body.entries.some((e: { normalizedValue: string }) => e.normalizedValue === 'bad-agency.example'),
+    false
+  );
+});
+
+test('23. Candidate personal Gmail does not trigger false-positive HR alert and never hides suspicious senderEmail', async () => {
+  const { app } = await createTestContext();
+  const legitCandidateGmailPdf = await generateSampleOfferPdf({
+    companyName: 'Northstar Systems (DEMO)',
+    companyDomain: 'northstar-demo.example',
+    offerReference: 'NS-2026-GMAIL-CAND',
+    candidateName: 'Priya Sharma',
+    candidateEmail: 'priya.personal@gmail.com',
+    roleTitle: 'Product Manager',
+    baseSalary: 'USD 140,000',
+    bonus: 'USD 15,000',
+    ctc: 'USD 155,000',
+    joiningDate: '2027-02-01',
+    issuanceDate: '2026-11-29',
+    expiryDate: '2027-03-01',
+    hrEmail: 'hr@northstar-demo.example',
+  });
+
+  // Clean corporate sender -> NO false-positive PUBLIC_EMAIL_HR_CONTACT from candidate's @gmail.com
+  const cleanCheck = await request(app)
+    .post('/api/offers/verify')
+    .field('senderEmail', 'hr@northstar-demo.example')
+    .attach('pdf', legitCandidateGmailPdf, 'clean.pdf')
+    .expect(200);
+  assert.equal(
+    cleanCheck.body.deterministicSignals.some((s: { code: string }) => s.code === 'PUBLIC_EMAIL_HR_CONTACT'),
+    false
+  );
+
+  // Suspicious yahoo senderEmail MUST still be caught even when candidate @gmail.com appears in PDF
+  const badSenderCheck = await request(app)
+    .post('/api/offers/verify')
+    .field('senderEmail', 'recruiter.desk@yahoo.com')
+    .attach('pdf', legitCandidateGmailPdf, 'badsender.pdf')
+    .expect(200);
+  assert.ok(
+    badSenderCheck.body.deterministicSignals.some((s: { code: string }) => s.code === 'SUSPICIOUS_SENDER_DOMAIN')
+  );
+});
+
+test('24 & 25. PII redaction, invalid calendar date / CTC checks, and pre-invited HR UID migration', async () => {
+  const { redactPiiForAi } = await import('../src/security/validators.js');
+  const redacted = redactPiiForAi(
+    'Dear Priya Sharma,\nCandidate Name: Priya Sharma\nEmail: hr.contact@gmail.com\nPhone: +1 555-234-5678\nSSN: 123-45-6789\nPAN: ABCDE1234F',
+    'Priya Sharma'
+  );
+  assert.equal(redacted.includes('Priya Sharma'), false);
+  assert.equal(redacted.includes('hr.contact@gmail.com'), false);
+  assert.equal(redacted.includes('123-45-6789'), false);
+  assert.equal(redacted.includes('ABCDE1234F'), false);
+
+  const { app, store, loginAs } = await createTestContext();
+  const hrToken = await loginAs('hr@northstar-demo.example');
+  const origRes = await request(app).get('/api/demo/sample-pdf/original').expect(200);
+
+  // Invalid calendar date (Feb 31) rejected
+  await request(app)
+    .post('/api/offers')
+    .set('Authorization', `Bearer ${hrToken}`)
+    .field('offerReference', 'NS-2026-BADCAL')
+    .field('candidateName', 'Date Check')
+    .field('candidateEmail', 'date@example.com')
+    .field('roleTitle', 'Engineer')
+    .field('baseSalary', '100000')
+    .field('bonus', '10000')
+    .field('ctc', '110000')
+    .field('currency', 'USD')
+    .field('joiningDate', '2027-02-31')
+    .field('issuanceDate', '2026-11-29')
+    .field('expiryDate', '2027-03-01')
+    .attach('pdf', origRes.body, 'offer.pdf')
+    .expect(400);
+
+  // CTC lower than baseSalary rejected
+  await request(app)
+    .post('/api/offers')
+    .set('Authorization', `Bearer ${hrToken}`)
+    .field('offerReference', 'NS-2026-BADCTC')
+    .field('candidateName', 'Comp Check')
+    .field('candidateEmail', 'comp@example.com')
+    .field('roleTitle', 'Engineer')
+    .field('baseSalary', '150000')
+    .field('bonus', '0')
+    .field('ctc', '100000')
+    .field('currency', 'USD')
+    .field('joiningDate', '2027-01-15')
+    .field('issuanceDate', '2026-11-29')
+    .field('expiryDate', '2027-03-01')
+    .attach('pdf', origRes.body, 'offer.pdf')
+    .expect(400);
+
+  // Pre-invited HR UID sync on Firebase sign-in preserves HR authorization
+  const adminToken = await loginAs('admin@northstar-demo.example');
+  const inviteRes = await request(app)
+    .post('/api/companies/hr')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ email: 'firebase-hr@northstar-demo.example', displayName: 'Firebase HR' })
+    .expect(201);
+  const oldUid = inviteRes.body.hrMember.uid;
+  const migrated = await store.migrateUserUid(oldUid, 'firebase_real_uid_999');
+  assert.equal(migrated.uid, 'firebase_real_uid_999');
+  assert.equal(migrated.role, 'HR');
+  const hrRec = await store.getHrMember('demo_company_northstar', 'firebase_real_uid_999');
+  assert.ok(hrRec);
+  assert.equal(hrRec.status, 'ACTIVE');
+});
+
+test('26. Response compression (br/gzip), hashed static cache headers, and private API no-store', async () => {
+  const zlib = await import('node:zlib');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { app, loginAs } = await createTestContext();
+
+  // Small JSON payload (< 1024 B threshold) stays uncompressed
+  const smallRes = await request(app)
+    .get('/api/health')
+    .set('Accept-Encoding', 'br, gzip')
+    .expect(200);
+  assert.equal(smallRes.headers['content-encoding'], undefined);
+
+  // Large JSON response (> 1024 B) compresses with brotli or gzip and sets Vary: Accept-Encoding
+  const modToken = await loginAs('moderator@offertrust.demo');
+  const largeBr = await request(app)
+    .get('/api/moderator/audit-logs?limit=50')
+    .set('Authorization', `Bearer ${modToken}`)
+    .set('Accept-Encoding', 'br, gzip')
+    .expect(200);
+  assert.equal(largeBr.headers['content-encoding'], 'br');
+  assert.ok((largeBr.headers['vary'] || '').toLowerCase().includes('accept-encoding'));
+  assert.ok((largeBr.headers['cache-control'] || '').includes('no-store'));
+  const brParsed = JSON.parse(zlib.brotliDecompressSync(largeBr.rawBody).toString('utf8'));
+  assert.ok(Array.isArray(brParsed.auditLogs));
+  assert.ok(largeBr.rawBody.length < Buffer.byteLength(JSON.stringify(brParsed)));
+
+  const largeGzip = await request(app)
+    .get('/api/moderator/audit-logs?limit=50')
+    .set('Authorization', `Bearer ${modToken}`)
+    .set('Accept-Encoding', 'gzip')
+    .expect(200);
+  assert.equal(largeGzip.headers['content-encoding'], 'gzip');
+  const gzipParsed = JSON.parse(zlib.gunzipSync(largeGzip.rawBody).toString('utf8'));
+  assert.equal(gzipParsed.auditLogs.length, brParsed.auditLogs.length);
+
+  // Private API routes enforce no-store caching headers
+  const candToken = await loginAs('candidate@demo-candidate.example');
+  const meRes = await request(app)
+    .get('/api/auth/me')
+    .set('Authorization', `Bearer ${candToken}`)
+    .expect(200);
+  assert.ok((meRes.headers['cache-control'] || '').includes('no-store'));
+
+  const myOffersRes = await request(app)
+    .get('/api/offers/my')
+    .set('Authorization', `Bearer ${candToken}`)
+    .expect(200);
+  assert.ok((myOffersRes.headers['cache-control'] || '').includes('no-store'));
+
+  const myReportsRes = await request(app)
+    .get('/api/fraud/reports/my')
+    .set('Authorization', `Bearer ${candToken}`)
+    .expect(200);
+  assert.ok((myReportsRes.headers['cache-control'] || '').includes('no-store'));
+
+  const modCompaniesRes = await request(app)
+    .get('/api/moderator/companies')
+    .set('Authorization', `Bearer ${modToken}`)
+    .expect(200);
+  assert.ok((modCompaniesRes.headers['cache-control'] || '').includes('no-store'));
+
+  // Built client static assets: long immutable cache on hashed assets, no-cache on index.html
+  const clientDistDir = path.resolve(process.cwd(), 'client/dist');
+  const assetsDir = path.join(clientDistDir, 'assets');
+  if (fs.existsSync(assetsDir)) {
+    const jsAsset = fs
+      .readdirSync(assetsDir)
+      .find((f) => /^index-[A-Za-z0-9_-]{6,}\.js$/.test(f));
+    if (jsAsset) {
+      const assetRes = await request(app).get(`/assets/${jsAsset}`).expect(200);
+      assert.equal(assetRes.headers['cache-control'], 'public, max-age=31536000, immutable');
+    }
+    const htmlRes = await request(app).get('/').expect(200);
+    assert.equal(htmlRes.headers['cache-control'], 'no-cache, must-revalidate');
+    if (fs.existsSync(path.join(clientDistDir, 'favicon.svg'))) {
+      const favRes = await request(app).get('/favicon.svg').expect(200);
+      assert.equal(favRes.headers['cache-control'], 'public, max-age=3600');
+    }
+  }
+});
+
+test('27. GeminiBackendAnalyzer enforces timeout fallback and bounded LRU cache for OK responses', async () => {
+  const { GeminiBackendAnalyzer } = await import('../src/services/riskDetection.js');
+  let callCount = 0;
+
+  const analyzer = new GeminiBackendAnalyzer('test-key', 'gemini-test', {
+    timeoutMs: 250,
+    cacheMaxEntries: 2,
+    cacheTtlMs: 5000,
+    generateContentFn: async ({ contents }) => {
+      callCount += 1;
+      return JSON.stringify({
+        extractedSummary: { claimedCompany: `Co-${callCount}-${contents.length}` },
+        suspiciousSignalsExplanation: ['Checked'],
+        discrepancyNotes: [],
+        recommendedNextSteps: ['Verify'],
+      });
+    },
+  });
+
+  const makeInput = (tag: string) => ({
+    redactedText: `Offer text ${tag}`,
+    verdict: 'UNVERIFIED' as const,
+    deterministicSignals: [],
+    blacklistMatches: [],
+  });
+
+  const r1 = await analyzer.analyze(makeInput('alpha'));
+  const r2 = await analyzer.analyze(makeInput('alpha'));
+  assert.equal(r1.providerStatus, 'OK');
+  assert.equal(r2.providerStatus, 'OK');
+  assert.equal(callCount, 1);
+  assert.deepEqual(r2, r1);
+
+  // Add beta -> size=2 (alpha, beta), access alpha -> MRU order (beta, alpha), add gamma -> evicts beta
+  await analyzer.analyze(makeInput('beta'));
+  assert.equal(callCount, 2);
+  await analyzer.analyze(makeInput('alpha'));
+  assert.equal(callCount, 2);
+  await analyzer.analyze(makeInput('gamma'));
+  assert.equal(callCount, 3);
+  await analyzer.analyze(makeInput('alpha'));
+  assert.equal(callCount, 3); // alpha still cached
+  await analyzer.analyze(makeInput('beta'));
+  assert.equal(callCount, 4); // beta was LRU-evicted
+
+  // Timeout and errors return FAILED fallback and are never cached
+  let slowCalls = 0;
+  const timeoutAnalyzer = new GeminiBackendAnalyzer('test-key', 'gemini-test', {
+    timeoutMs: 25,
+    cacheMaxEntries: 5,
+    cacheTtlMs: 5000,
+    generateContentFn: async () => {
+      slowCalls += 1;
+      if (slowCalls === 1) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return JSON.stringify({
+        suspiciousSignalsExplanation: ['Recovered'],
+        discrepancyNotes: [],
+        recommendedNextSteps: [],
+      });
+    },
+  });
+
+  const timedOut = await timeoutAnalyzer.analyze(makeInput('slow'));
+  assert.equal(timedOut.providerStatus, 'FAILED');
+  assert.equal(slowCalls, 1);
+
+  const recovered = await timeoutAnalyzer.analyze(makeInput('slow'));
+  assert.equal(recovered.providerStatus, 'OK');
+  assert.equal(slowCalls, 2);
+});
+
+test('28. Single-pass PDF validation and SHA-256 parse cache preserve integrity checks', async () => {
+  const { inspectAndHashPdf, PdfValidationError } = await import('../src/security/pdf.js');
+  const uniqueDoc = await PDFDocument.create();
+  uniqueDoc
+    .addPage([420, 420])
+    .drawText(`Unique Single Pass Offer ${Date.now()}`, { x: 40, y: 360, size: 12 });
+  const pdfBuf = Buffer.from(await uniqueDoc.save());
+
+  const full1 = await inspectAndHashPdf(pdfBuf);
+  const full2 = await inspectAndHashPdf(pdfBuf);
+  assert.equal(full1.sha256, full2.sha256);
+  assert.equal(full1.pageCount, 1);
+  assert.ok(full1.extractedText.includes('Unique Single Pass Offer'));
+  assert.equal(full2.extractedText, full1.extractedText);
+
+  // Separate cache slot when skipTextExtraction is enabled
+  const light = await inspectAndHashPdf(pdfBuf, { skipTextExtraction: true });
+  assert.equal(light.sha256, full1.sha256);
+  assert.equal(light.pageCount, 1);
+  assert.equal(light.extractedText, '');
+
+  // Malformed PDF body after %PDF- header must still reject
+  await assert.rejects(
+    () => inspectAndHashPdf(Buffer.from('%PDF-1.7\n%%corrupt-single-pass')),
+    (err: unknown) => err instanceof PdfValidationError && err.code === 'MALFORMED_PDF'
+  );
+});
+
+test('29. DB optimizations: pagination, scoped fraud company query, batched blacklist, knownOffer expiry, SQLite indexes', async () => {
+  const { app, store, loginAs } = await createTestContext();
+
+  // Verify SQLite secondary indexes exist
+  const indexRows = (
+    store as unknown as { db: { prepare: (s: string) => { all: () => { name: string }[] } } }
+  ).db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+    .all();
+  const indexNames = new Set(indexRows.map((r) => r.name));
+  for (const expected of [
+    'idx_offers_company_created',
+    'idx_offers_candidate_email_created',
+    'idx_fraud_reports_company_created',
+    'idx_blacklist_active_approved',
+    'idx_audit_logs_company_action_created',
+  ]) {
+    assert.ok(indexNames.has(expected), `Missing index ${expected}`);
+  }
+
+  // Pagination on issued offers via HTTP & store
+  const hrToken = await loginAs('hr@northstar-demo.example');
+  const modToken = await loginAs('moderator@offertrust.demo');
+
+  for (let i = 1; i <= 3; i++) {
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 400]).drawText(`Paginated Offer ${i}`, { x: 40, y: 300, size: 12 });
+    const bytes = Buffer.from(await doc.save());
+    await request(app)
+      .post('/api/offers')
+      .set('Authorization', `Bearer ${hrToken}`)
+      .field('offerReference', `NS-PAGE-2026-${i}`)
+      .field('candidateName', `Candidate ${i}`)
+      .field('candidateEmail', `page${i}@example.com`)
+      .field('roleTitle', 'Backend Engineer')
+      .field('baseSalary', '120000')
+      .field('bonus', '10000')
+      .field('ctc', '130000')
+      .field('currency', 'USD')
+      .field('joiningDate', '2027-02-01')
+      .field('issuanceDate', '2026-11-29')
+      .field('expiryDate', '2027-04-01')
+      .attach('pdf', bytes, `page${i}.pdf`)
+      .expect(201);
+  }
+
+  const page1 = await request(app)
+    .get('/api/offers/issued?limit=2&offset=0')
+    .set('Authorization', `Bearer ${hrToken}`)
+    .expect(200);
+  const page2 = await request(app)
+    .get('/api/offers/issued?limit=2&offset=2')
+    .set('Authorization', `Bearer ${hrToken}`)
+    .expect(200);
+  assert.equal(page1.body.offers.length, 2);
+  assert.ok(page2.body.offers.length >= 2);
+  assert.notEqual(page1.body.offers[0].id, page2.body.offers[0].id);
+
+  // Scoped company fraud report query + pagination
+  const candToken = await loginAs('candidate@demo-candidate.example');
+  await request(app)
+    .post('/api/fraud/reports')
+    .set('Authorization', `Bearer ${candToken}`)
+    .send({
+      indicatorType: 'EMAIL',
+      rawValue: 'fake-desk@northstar-demo.example',
+      companyNameClaimed: 'Northstar',
+      description: 'Suspicious impersonator contacting candidates via unverified channel.',
+      evidenceSummary: 'Received fee request demanding $250 processing charge.',
+    })
+    .expect(201);
+
+  const adminToken = await loginAs('admin@northstar-demo.example');
+  const scopedReports = await request(app)
+    .get('/api/fraud/company-reports?limit=1&offset=0')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .expect(200);
+  assert.equal(scopedReports.body.reports.length, 1);
+
+  // Batched blacklist matching deduplicates repeated indicators
+  const reportList = await request(app)
+    .get('/api/moderator/fraud-reports?limit=10')
+    .set('Authorization', `Bearer ${modToken}`)
+    .expect(200);
+  const pendingRep = reportList.body.reports.find(
+    (r: { normalizedValue: string; status: string }) =>
+      r.normalizedValue === 'fake-desk@northstar-demo.example' && r.status === 'PENDING'
+  );
+  assert.ok(pendingRep);
+  await request(app)
+    .post(`/api/moderator/fraud-reports/${pendingRep.id}/moderate`)
+    .set('Authorization', `Bearer ${modToken}`)
+    .send({ decision: 'APPROVE', reason: 'Confirmed fraudulent fee solicitation.' })
+    .expect(200);
+
+  const matches = await store.findBlacklistMatches([
+    { type: 'EMAIL', normalizedValue: 'fake-desk@northstar-demo.example' },
+    { type: 'EMAIL', normalizedValue: 'fake-desk@northstar-demo.example' },
+    { type: 'DOMAIN', normalizedValue: 'nonexistent-scam.example' },
+  ]);
+  assert.equal(matches.length, 1);
+
+  // markOfferExpiredIfNeeded with knownOffer skips redundant DB lookup when unexpired
+  const sampleOffer = page1.body.offers[0];
+  let getByIdCalls = 0;
+  const origGetById = store.getOfferById.bind(store);
+  store.getOfferById = async (id: string) => {
+    getByIdCalls += 1;
+    return origGetById(id);
+  };
+  try {
+    const unchanged = await store.markOfferExpiredIfNeeded(sampleOffer.id, sampleOffer);
+    assert.equal(unchanged?.status, 'ACTIVE');
+    assert.equal(getByIdCalls, 0);
+
+    const pastKnown = { ...sampleOffer, expiryDate: '2020-01-01', status: 'ACTIVE' as const };
+    const expired = await store.markOfferExpiredIfNeeded(sampleOffer.id, pastKnown);
+    assert.equal(expired?.status, 'EXPIRED');
+    assert.equal(getByIdCalls, 0);
+  } finally {
+    store.getOfferById = origGetById;
+  }
+
+  const persistedExpired = await store.getOfferById(sampleOffer.id);
+  assert.equal(persistedExpired?.status, 'EXPIRED');
+});

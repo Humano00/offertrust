@@ -1,12 +1,12 @@
 import { config } from '../config.js';
 import {
-  computeRecordHmac,
-  generateDemoOtp,
+  computeCompanyHmac,
+  computeOfferHmac,
   generateId,
-  generateShareToken,
+  sha256Buffer,
   sha256String,
 } from '../security/crypto.js';
-import { generateSampleOfferPdf, inspectAndHashPdf } from '../security/pdf.js';
+import { generateSampleOfferPdf } from '../security/pdf.js';
 import type { DataStore } from '../store/types.js';
 
 export interface DemoPdfBundle {
@@ -157,9 +157,10 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
   await store.createCompanyRegistration(
     {
       ...companyBase,
-      integrityHmac: computeRecordHmac(config.hmacSecret, {
+      integrityHmac: computeCompanyHmac(config.hmacSecret, {
         id: companyBase.id,
         domain: companyBase.domain,
+        status: companyBase.status,
         adminUid: companyBase.adminUid,
       }),
     },
@@ -243,8 +244,8 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
     }
   );
 
-  const origParsed = await inspectAndHashPdf(bundle.originalPdf);
-  const revParsed = await inspectAndHashPdf(bundle.revokedPdf);
+  const origSha256 = sha256Buffer(bundle.originalPdf);
+  const revSha256 = sha256Buffer(bundle.revokedPdf);
 
   const offer1Id = 'demo_offer_verified_1';
   await store.createOfferAtomic({
@@ -267,13 +268,13 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
       expiryDate: '2027-01-31',
       status: 'ACTIVE',
       currentVersion: 1,
-      currentPdfSha256: origParsed.sha256,
+      currentPdfSha256: origSha256,
       issuedByUid: hrUid,
       issuedByEmail: 'hr@northstar-demo.example',
       versions: [
         {
           version: 1,
-          pdfSha256: origParsed.sha256,
+          pdfSha256: origSha256,
           roleTitle: 'Senior Backend Engineer',
           baseSalary: 145000,
           bonus: 20000,
@@ -288,10 +289,16 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
         },
       ],
       isDemo: true,
-      integrityHmac: computeRecordHmac(config.hmacSecret, {
+      integrityHmac: computeOfferHmac(config.hmacSecret, {
         id: offer1Id,
+        companyId,
         offerReference: 'NS-2026-8841',
-        currentPdfSha256: origParsed.sha256,
+        candidateEmailNormalized: 'candidate@offertrust.demo',
+        currentVersion: 1,
+        currentPdfSha256: origSha256,
+        status: 'ACTIVE',
+        issuanceDate: '2026-11-20',
+        expiryDate: '2027-01-31',
       }),
       createdAt: now,
       updatedAt: now,
@@ -331,13 +338,13 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
       expiryDate: '2027-01-15',
       status: 'ACTIVE',
       currentVersion: 1,
-      currentPdfSha256: revParsed.sha256,
+      currentPdfSha256: revSha256,
       issuedByUid: hrUid,
       issuedByEmail: 'hr@northstar-demo.example',
       versions: [
         {
           version: 1,
-          pdfSha256: revParsed.sha256,
+          pdfSha256: revSha256,
           roleTitle: 'Platform Engineer',
           baseSalary: 130000,
           bonus: 15000,
@@ -352,6 +359,17 @@ export async function seedDemoDataIfEmpty(store: DataStore): Promise<DemoPdfBund
         },
       ],
       isDemo: true,
+      integrityHmac: computeOfferHmac(config.hmacSecret, {
+        id: offer2Id,
+        companyId,
+        offerReference: 'NS-2026-8802',
+        candidateEmailNormalized: 'candidate@offertrust.demo',
+        currentVersion: 1,
+        currentPdfSha256: revSha256,
+        status: 'ACTIVE',
+        issuanceDate: '2026-11-01',
+        expiryDate: '2027-01-15',
+      }),
       createdAt: now,
       updatedAt: now,
     },

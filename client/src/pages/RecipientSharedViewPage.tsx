@@ -16,7 +16,7 @@ import {
 
 export function RecipientSharedViewPage() {
   const { token } = useParams<{ token: string }>();
-  const { user, mode } = useAuth();
+  const { user, mode, openAuthModal } = useAuth();
 
   const [meta, setMeta] = useState<{
     mode: 'firebase' | 'local-demo';
@@ -45,11 +45,20 @@ export function RecipientSharedViewPage() {
     if (!token || !user || sharedView) return;
     api
       .viewShare(token)
-      .then(setSharedView)
-      .catch(() => {
-        // User may need to supply recipient email + demo OTP
+      .then((res) => {
+        setSharedView(res);
+        setError('');
+      })
+      .catch((err) => {
+        if (mode === 'firebase') {
+          setError(
+            err instanceof Error
+              ? err.message
+              : `Signed in as ${user.email}, which is not authorized for this share.`
+          );
+        }
       });
-  }, [token, user, sharedView]);
+  }, [token, user, mode, sharedView]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,43 +108,63 @@ export function RecipientSharedViewPage() {
                 : 'Sign in with Firebase Auth using the authorized recipient email address.'}
             </p>
 
-            {mode === 'local-demo' && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Recipient Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="mentor@peer-review.example"
-                    value={recipientEmail}
-                    onChange={(e) => setRecipientEmail(e.target.value)}
-                    className="ot-input"
-                  />
+            {mode === 'local-demo' ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Recipient Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="mentor@peer-review.example"
+                      value={recipientEmail}
+                      onChange={(e) => setRecipientEmail(e.target.value)}
+                      className="ot-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      DEMO Code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="6-digit code"
+                      value={demoOtp}
+                      onChange={(e) => setDemoOtp(e.target.value)}
+                      className="ot-input font-mono"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    DEMO Code
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="6-digit code"
-                    value={demoOtp}
-                    onChange={(e) => setDemoOtp(e.target.value)}
-                    className="ot-input font-mono"
-                  />
-                </div>
+
+                <SpringButton
+                  type="submit"
+                  className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                >
+                  Verify &amp; Unlock View
+                </SpringButton>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                <SpringButton
+                  type="button"
+                  onClick={openAuthModal}
+                  className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                >
+                  {user ? `Switch Account (${user.email})` : 'Sign In as Recipient'}
+                </SpringButton>
+                {user && (
+                  <SpringButton
+                    type="submit"
+                    className="rounded-full border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Retry Unlock
+                  </SpringButton>
+                )}
               </div>
             )}
-
-            <SpringButton
-              type="submit"
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Verify &amp; Unlock View
-            </SpringButton>
           </form>
         </SpringCard>
       )}

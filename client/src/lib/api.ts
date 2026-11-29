@@ -14,6 +14,13 @@ import type {
 
 const TOKEN_KEY = 'offertrust_auth_token';
 
+type TokenResolver = () => Promise<string | null>;
+let externalTokenResolver: TokenResolver | null = null;
+
+export function setTokenResolver(resolver: TokenResolver | null) {
+  externalTokenResolver = resolver;
+}
+
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -34,7 +41,11 @@ export class ApiError extends Error {
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+  const resolvedToken = externalTokenResolver ? await externalTokenResolver() : null;
+  const token = resolvedToken || getStoredToken();
+  if (resolvedToken && resolvedToken !== getStoredToken()) {
+    setStoredToken(resolvedToken);
+  }
   const headers = new Headers(init.headers || {});
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);

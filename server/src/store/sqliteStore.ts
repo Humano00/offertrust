@@ -16,13 +16,37 @@ import type {
   UserProfile,
   UserRole,
 } from '../../../shared/types.js';
+import { config } from '../config.js';
+import { computeCompanyHmac, computeOfferHmac } from '../security/crypto.js';
 import type {
   CreateOfferInput,
   DataStore,
+  ListPaginationOptions,
   ReviseOfferInput,
   RevokeOfferInput,
   StoredSalaryShare,
 } from './types.js';
+
+export const DEFAULT_LIST_LIMIT = 100;
+export const MAX_LIST_LIMIT = 200;
+
+export function resolveListPagination(
+  pagination?: ListPaginationOptions,
+  maxLimit = MAX_LIST_LIMIT
+): { limit: number; offset: number } {
+  const rawLimit =
+    typeof pagination?.limit === 'number' && Number.isFinite(pagination.limit)
+      ? Math.trunc(pagination.limit)
+      : DEFAULT_LIST_LIMIT;
+  const rawOffset =
+    typeof pagination?.offset === 'number' && Number.isFinite(pagination.offset)
+      ? Math.trunc(pagination.offset)
+      : 0;
+  return {
+    limit: Math.max(1, Math.min(rawLimit, maxLimit)),
+    offset: Math.max(0, rawOffset),
+  };
+}
 
 export class StoreConflictError extends Error {
   public readonly statusCode = 409;
@@ -77,7 +101,7 @@ export class SqliteDataStore implements DataStore {
       CREATE TABLE IF NOT EXISTS companies (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        domain TEXT NOT NULL UNIQUE,
+        domain TEXT NOT NULL,
         registration_email TEXT NOT NULL,
         website TEXT NOT NULL,
         status TEXT NOT NULL,
@@ -224,6 +248,111 @@ export class SqliteDataStore implements DataStore {
         created_at TEXT NOT NULL
       );
     `);
+
+    const companiesSchema = this.db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'companies'`)
+      .get() as { sql?: string } | undefined;
+    if (companiesSchema?.sql && /domain\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(companiesSchema.sql)) {
+      this.runTransaction(() => {
+        this.db.exec(`
+          ALTER TABLE companies RENAME TO companies_legacy_migrate;
+          CREATE TABLE companies (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            registration_email TEXT NOT NULL,
+            website TEXT NOT NULL,
+            status TEXT NOT NULL,
+            admin_uid TEXT NOT NULL,
+            admin_email TEXT NOT NULL,
+            moderation_reason TEXT,
+            moderated_by TEXT,
+            moderated_at TEXT,
+            is_demo INTEGER NOT NULL DEFAULT 0,
+            integrity_hmac TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO companies SELECT * FROM companies_legacy_migrate;
+          DROP TABLE companies_legacy_migrate;
+        `);
+      });
+    }
+
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_active_domain
+      ON companies(LOWER(domain))
+      WHERE status != 'REJECTED';
+
+      CREATE INDEX IF NOT EXISTS idx_users_email_lower
+      ON users(LOWER(email));
+
+      CREATE INDEX IF NOT EXISTS idx_companies_status_created
+      ON companies(status, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_companies_created
+      ON companies(created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_hr_members_company_created
+      ON hr_members(company_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_offers_current_sha256
+      ON offers(current_pdf_sha256);
+
+      CREATE INDEX IF NOT EXISTS idx_offers_ref_upper_domain
+      ON offers(UPPER(offer_reference), LOWER(company_domain));
+
+      CREATE INDEX IF NOT EXISTS idx_offers_company_created
+      ON offers(company_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_offers_candidate_email_created
+      ON offers(candidate_email_normalized, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_salary_shares_offer_created
+      ON salary_shares(offer_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_salary_shares_owner_created
+      ON salary_shares(owner_uid, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_salary_shares_expires
+      ON salary_shares(expires_at);
+
+      CREATE INDEX IF NOT EXISTS idx_fraud_reports_status_created
+      ON fraud_reports(status, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_fraud_reports_created
+      ON fraud_reports(created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_fraud_reports_reporter_created
+      ON fraud_reports(reporter_uid, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_fraud_reports_company_created
+      ON fraud_reports(verified_company_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_blacklist_active_type_approved
+      ON blacklist_entries(active, indicator_type, approved_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_blacklist_active_approved
+      ON blacklist_entries(active, approved_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_blacklist_approved
+      ON blacklist_entries(approved_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_blacklist_source_report
+      ON blacklist_entries(source_report_id);
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_company_action_created
+      ON audit_logs(company_id, action, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_company_created
+      ON audit_logs(company_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_action_created
+      ON audit_logs(action, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_created
+      ON audit_logs(created_at DESC);
+    `);
   }
 
   private runTransaction<T>(fn: () => T): T {
@@ -325,11 +454,8 @@ export class SqliteDataStore implements DataStore {
     };
   }
 
-  private loadOfferVersions(offerId: string): OfferVersion[] {
-    const rows = this.db
-      .prepare('SELECT * FROM offer_versions WHERE offer_id = ? ORDER BY version ASC')
-      .all(offerId) as Record<string, unknown>[];
-    return rows.map((r) => ({
+  private mapOfferVersion(r: Record<string, unknown>): OfferVersion {
+    return {
       version: Number(r.version),
       pdfSha256: String(r.pdf_sha256),
       roleTitle: String(r.role_title),
@@ -344,7 +470,33 @@ export class SqliteDataStore implements DataStore {
       issuedByEmail: String(r.issued_by_email),
       revisionReason: r.revision_reason ? String(r.revision_reason) : undefined,
       createdAt: String(r.created_at),
-    }));
+    };
+  }
+
+  private loadOfferVersions(offerId: string): OfferVersion[] {
+    const rows = this.db
+      .prepare('SELECT * FROM offer_versions WHERE offer_id = ? ORDER BY version ASC')
+      .all(offerId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapOfferVersion(r));
+  }
+
+  private loadVersionsForOfferIds(offerIds: string[]): Map<string, OfferVersion[]> {
+    const map = new Map<string, OfferVersion[]>();
+    if (offerIds.length === 0) return map;
+    const placeholders = offerIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM offer_versions WHERE offer_id IN (${placeholders}) ORDER BY offer_id ASC, version ASC`
+      )
+      .all(...offerIds) as Record<string, unknown>[];
+    for (const r of rows) {
+      const oid = String(r.offer_id);
+      const list = map.get(oid);
+      const mapped = this.mapOfferVersion(r);
+      if (list) list.push(mapped);
+      else map.set(oid, [mapped]);
+    }
+    return map;
   }
 
   private mapShare(row: Record<string, unknown>): StoredSalaryShare {
@@ -423,7 +575,7 @@ export class SqliteDataStore implements DataStore {
   }
 
   async upsertUser(user: UserProfile): Promise<UserProfile> {
-    this.db
+    const row = this.db
       .prepare(
         `INSERT INTO users (uid, email, email_verified, display_name, role, company_id, hr_status, is_demo, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -433,9 +585,10 @@ export class SqliteDataStore implements DataStore {
            display_name = excluded.display_name,
            role = excluded.role,
            company_id = excluded.company_id,
-           hr_status = excluded.hr_status`
+           hr_status = excluded.hr_status
+         RETURNING *`
       )
-      .run(
+      .get(
         user.uid,
         user.email.toLowerCase(),
         user.emailVerified ? 1 : 0,
@@ -445,8 +598,45 @@ export class SqliteDataStore implements DataStore {
         user.hrStatus,
         user.isDemo ? 1 : 0,
         user.createdAt
-      );
-    return (await this.getUserByUid(user.uid))!;
+      ) as Record<string, unknown>;
+    return this.mapUser(row);
+  }
+
+  async migrateUserUid(oldUid: string, newUid: string): Promise<UserProfile> {
+    return this.runTransaction(() => {
+      if (oldUid === newUid) {
+        const current = this.db.prepare('SELECT * FROM users WHERE uid = ?').get(oldUid) as
+          | Record<string, unknown>
+          | undefined;
+        if (!current) throw new StoreNotFoundError('User not found.');
+        return this.mapUser(current);
+      }
+
+      const existingNew = this.db.prepare('SELECT * FROM users WHERE uid = ?').get(newUid) as
+        | Record<string, unknown>
+        | undefined;
+      if (existingNew) {
+        return this.mapUser(existingNew);
+      }
+
+      const oldRow = this.db.prepare('SELECT * FROM users WHERE uid = ?').get(oldUid) as
+        | Record<string, unknown>
+        | undefined;
+      if (!oldRow) throw new StoreNotFoundError('Pre-invited user not found.');
+
+      this.db.prepare('UPDATE users SET uid = ? WHERE uid = ?').run(newUid, oldUid);
+      this.db.prepare('UPDATE hr_members SET uid = ? WHERE uid = ?').run(newUid, oldUid);
+      this.db.prepare('UPDATE salary_shares SET owner_uid = ? WHERE owner_uid = ?').run(newUid, oldUid);
+      this.db.prepare('UPDATE fraud_reports SET reporter_uid = ? WHERE reporter_uid = ?').run(newUid, oldUid);
+      this.db.prepare('UPDATE offers SET issued_by_uid = ? WHERE issued_by_uid = ?').run(newUid, oldUid);
+      this.db.prepare('UPDATE offer_versions SET issued_by_uid = ? WHERE issued_by_uid = ?').run(newUid, oldUid);
+
+      const updated = this.db.prepare('SELECT * FROM users WHERE uid = ?').get(newUid) as Record<
+        string,
+        unknown
+      >;
+      return this.mapUser(updated);
+    });
   }
 
   async updateUserRoleAndCompany(
@@ -467,7 +657,7 @@ export class SqliteDataStore implements DataStore {
   ): Promise<Company> {
     return this.runTransaction(() => {
       const existing = this.db
-        .prepare('SELECT id FROM companies WHERE LOWER(domain) = LOWER(?)')
+        .prepare(`SELECT id FROM companies WHERE LOWER(domain) = LOWER(?) AND status != 'REJECTED'`)
         .get(company.domain);
       if (existing) {
         throw new StoreConflictError(
@@ -531,19 +721,28 @@ export class SqliteDataStore implements DataStore {
 
   async getCompanyByDomain(domain: string): Promise<Company | null> {
     const row = this.db
-      .prepare('SELECT * FROM companies WHERE LOWER(domain) = LOWER(?)')
+      .prepare(
+        `SELECT * FROM companies
+         WHERE LOWER(domain) = LOWER(?)
+         ORDER BY CASE WHEN status != 'REJECTED' THEN 0 ELSE 1 END, created_at DESC
+         LIMIT 1`
+      )
       .get(domain.trim()) as Record<string, unknown> | undefined;
     return row ? this.mapCompany(row) : null;
   }
 
-  async listCompanies(status?: CompanyStatus): Promise<Company[]> {
+  async listCompanies(
+    status?: CompanyStatus,
+    pagination?: ListPaginationOptions
+  ): Promise<Company[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = status
       ? (this.db
-          .prepare('SELECT * FROM companies WHERE status = ? ORDER BY created_at DESC')
-          .all(status) as Record<string, unknown>[])
+          .prepare('SELECT * FROM companies WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+          .all(status, limit, offset) as Record<string, unknown>[])
       : (this.db
-          .prepare('SELECT * FROM companies ORDER BY created_at DESC')
-          .all() as Record<string, unknown>[]);
+          .prepare('SELECT * FROM companies ORDER BY created_at DESC LIMIT ? OFFSET ?')
+          .all(limit, offset) as Record<string, unknown>[]);
     return rows.map((r) => this.mapCompany(r));
   }
 
@@ -559,26 +758,52 @@ export class SqliteDataStore implements DataStore {
         | Record<string, unknown>
         | undefined;
       if (!existing) throw new StoreNotFoundError('Company not found.');
+      if (String(existing.status) === 'REJECTED' && status !== 'REJECTED') {
+        throw new StoreConflictError(
+          'Rejected company registrations are final; submit a fresh registration request.',
+          'COMPANY_REJECTED_FINAL'
+        );
+      }
 
       const now = new Date().toISOString();
-      this.db
+      const updatedHmac = computeCompanyHmac(config.hmacSecret, {
+        id: companyId,
+        domain: String(existing.domain),
+        status,
+        adminUid: String(existing.admin_uid),
+      });
+
+      const updated = this.db
         .prepare(
-          `UPDATE companies SET status = ?, moderation_reason = ?, moderated_by = ?, moderated_at = ?, updated_at = ? WHERE id = ?`
+          `UPDATE companies SET status = ?, moderation_reason = ?, moderated_by = ?, moderated_at = ?, integrity_hmac = ?, updated_at = ? WHERE id = ? RETURNING *`
         )
-        .run(status, reason, moderatorUid, now, now, companyId);
+        .get(status, reason, moderatorUid, now, updatedHmac, now, companyId) as Record<
+        string,
+        unknown
+      >;
+
+      // Release applicant user from rejected company so domain squatting/rejection never bricks accounts
+      if (status === 'REJECTED') {
+        this.db
+          .prepare(
+            `UPDATE users SET role = 'CANDIDATE', company_id = NULL, hr_status = NULL WHERE uid = ? AND company_id = ?`
+          )
+          .run(String(existing.admin_uid), companyId);
+      }
 
       this.insertAuditSync(auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM companies WHERE id = ?')
-        .get(companyId) as Record<string, unknown>;
       return this.mapCompany(updated);
     });
   }
 
-  async listHrMembers(companyId: string): Promise<HrMember[]> {
+  async listHrMembers(
+    companyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<HrMember[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM hr_members WHERE company_id = ? ORDER BY created_at DESC')
-      .all(companyId) as Record<string, unknown>[];
+      .prepare('SELECT * FROM hr_members WHERE company_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(companyId, limit, offset) as Record<string, unknown>[];
     return rows.map((r) => ({
       uid: String(r.uid),
       companyId: String(r.company_id),
@@ -676,17 +901,16 @@ export class SqliteDataStore implements DataStore {
       if (!existing) throw new StoreNotFoundError('HR member not found.');
 
       const now = new Date().toISOString();
-      this.db
-        .prepare('UPDATE hr_members SET status = ?, updated_at = ? WHERE company_id = ? AND uid = ?')
-        .run(status, now, companyId, uid);
+      const updated = this.db
+        .prepare(
+          'UPDATE hr_members SET status = ?, updated_at = ? WHERE company_id = ? AND uid = ? RETURNING *'
+        )
+        .get(status, now, companyId, uid) as Record<string, unknown>;
       this.db
         .prepare('UPDATE users SET hr_status = ? WHERE uid = ? AND company_id = ?')
         .run(status, uid, companyId);
 
       this.insertAuditSync(auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM hr_members WHERE company_id = ? AND uid = ?')
-        .get(companyId, uid) as Record<string, unknown>;
       return {
         uid: String(updated.uid),
         companyId: String(updated.company_id),
@@ -816,16 +1040,17 @@ export class SqliteDataStore implements DataStore {
       const now = new Date().toISOString();
       const v = input.newVersion;
 
-      this.db
+      const updated = this.db
         .prepare(
           `UPDATE offers SET
             role_title = ?, base_salary = ?, bonus = ?, ctc = ?, currency = ?,
             joining_date = ?, issuance_date = ?, expiry_date = ?,
             status = 'ACTIVE', current_version = ?, current_pdf_sha256 = ?,
             issued_by_uid = ?, issued_by_email = ?, integrity_hmac = ?, updated_at = ?
-           WHERE id = ?`
+           WHERE id = ?
+           RETURNING *`
         )
-        .run(
+        .get(
           v.roleTitle,
           v.baseSalary,
           v.bonus,
@@ -841,7 +1066,7 @@ export class SqliteDataStore implements DataStore {
           input.updatedOfferFields.integrityHmac ?? null,
           now,
           input.offerId
-        );
+        ) as Record<string, unknown>;
 
       this.db
         .prepare(
@@ -869,9 +1094,6 @@ export class SqliteDataStore implements DataStore {
         );
 
       this.insertAuditSync(input.auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM offers WHERE id = ?')
-        .get(input.offerId) as Record<string, unknown>;
       return this.mapOffer(updated, this.loadOfferVersions(input.offerId));
     });
   }
@@ -886,11 +1108,26 @@ export class SqliteDataStore implements DataStore {
         throw new StoreConflictError('Offer is already revoked.', 'ALREADY_REVOKED');
       }
 
-      this.db
+      const updatedHmac = computeOfferHmac(config.hmacSecret, {
+        id: input.offerId,
+        companyId: String(existingRow.company_id),
+        offerReference: String(existingRow.offer_reference),
+        candidateEmailNormalized: String(existingRow.candidate_email_normalized),
+        currentVersion: Number(existingRow.current_version),
+        currentPdfSha256: String(existingRow.current_pdf_sha256),
+        status: 'REVOKED',
+        issuanceDate: String(existingRow.issuance_date),
+        expiryDate: String(existingRow.expiry_date),
+      });
+
+      const updated = this.db
         .prepare(
-          `UPDATE offers SET status = 'REVOKED', revocation_reason = ?, revoked_at = ?, updated_at = ? WHERE id = ?`
+          `UPDATE offers SET status = 'REVOKED', revocation_reason = ?, revoked_at = ?, integrity_hmac = ?, updated_at = ? WHERE id = ? RETURNING *`
         )
-        .run(input.reason, input.revokedAt, input.revokedAt, input.offerId);
+        .get(input.reason, input.revokedAt, updatedHmac, input.revokedAt, input.offerId) as Record<
+        string,
+        unknown
+      >;
 
       // Revocation immediately invalidates all active salary shares for this offer
       this.db
@@ -900,9 +1137,6 @@ export class SqliteDataStore implements DataStore {
         .run(input.revokedAt, input.offerId);
 
       this.insertAuditSync(input.auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM offers WHERE id = ?')
-        .get(input.offerId) as Record<string, unknown>;
       return this.mapOffer(updated, this.loadOfferVersions(input.offerId));
     });
   }
@@ -926,13 +1160,19 @@ export class SqliteDataStore implements DataStore {
   async findOfferVersionBySha256(
     sha256: string
   ): Promise<{ offer: OfferRecord; version: OfferVersion } | null> {
-    const vRow = this.db
-      .prepare('SELECT offer_id, version FROM offer_versions WHERE pdf_sha256 = ?')
+    const row = this.db
+      .prepare(
+        `SELECT o.*, ov.version AS matched_version
+         FROM offer_versions ov
+         JOIN offers o ON o.id = ov.offer_id
+         WHERE ov.pdf_sha256 = ?`
+      )
       .get(sha256) as Record<string, unknown> | undefined;
-    if (!vRow) return null;
-    const offer = await this.getOfferById(String(vRow.offer_id));
-    if (!offer) return null;
-    const version = offer.versions.find((v) => v.version === Number(vRow.version));
+    if (!row) return null;
+    const versions = this.loadOfferVersions(String(row.id));
+    const matchedVersionNum = Number(row.matched_version);
+    const offer = this.mapOffer(row, versions);
+    const version = offer.versions.find((v) => v.version === matchedVersionNum);
     if (!version) return null;
     return { offer, version };
   }
@@ -954,29 +1194,58 @@ export class SqliteDataStore implements DataStore {
     return this.mapOffer(row, this.loadOfferVersions(String(row.id)));
   }
 
-  async listOffersByCompany(companyId: string): Promise<OfferRecord[]> {
+  async listOffersByCompany(
+    companyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<OfferRecord[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM offers WHERE company_id = ? ORDER BY created_at DESC')
-      .all(companyId) as Record<string, unknown>[];
-    return rows.map((r) => this.mapOffer(r, this.loadOfferVersions(String(r.id))));
+      .prepare('SELECT * FROM offers WHERE company_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(companyId, limit, offset) as Record<string, unknown>[];
+    if (rows.length === 0) return [];
+    const versionsByOffer = this.loadVersionsForOfferIds(rows.map((r) => String(r.id)));
+    return rows.map((r) => this.mapOffer(r, versionsByOffer.get(String(r.id)) ?? []));
   }
 
-  async listOffersByCandidateEmail(emailNormalized: string): Promise<OfferRecord[]> {
+  async listOffersByCandidateEmail(
+    emailNormalized: string,
+    pagination?: ListPaginationOptions
+  ): Promise<OfferRecord[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM offers WHERE candidate_email_normalized = ? ORDER BY created_at DESC')
-      .all(emailNormalized.toLowerCase()) as Record<string, unknown>[];
-    return rows.map((r) => this.mapOffer(r, this.loadOfferVersions(String(r.id))));
+      .prepare(
+        'SELECT * FROM offers WHERE candidate_email_normalized = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      )
+      .all(emailNormalized.toLowerCase(), limit, offset) as Record<string, unknown>[];
+    if (rows.length === 0) return [];
+    const versionsByOffer = this.loadVersionsForOfferIds(rows.map((r) => String(r.id)));
+    return rows.map((r) => this.mapOffer(r, versionsByOffer.get(String(r.id)) ?? []));
   }
 
-  async markOfferExpiredIfNeeded(offerId: string): Promise<OfferRecord | null> {
-    const offer = await this.getOfferById(offerId);
+  async markOfferExpiredIfNeeded(
+    offerId: string,
+    knownOffer?: OfferRecord
+  ): Promise<OfferRecord | null> {
+    const offer = knownOffer ?? (await this.getOfferById(offerId));
     if (!offer) return null;
     const today = new Date().toISOString().slice(0, 10);
     if (offer.status === 'ACTIVE' && offer.expiryDate < today) {
+      const updatedAt = new Date().toISOString();
+      const updatedHmac = computeOfferHmac(config.hmacSecret, {
+        id: offer.id,
+        companyId: offer.companyId,
+        offerReference: offer.offerReference,
+        candidateEmailNormalized: offer.candidateEmailNormalized,
+        currentVersion: offer.currentVersion,
+        currentPdfSha256: offer.currentPdfSha256,
+        status: 'EXPIRED',
+        issuanceDate: offer.issuanceDate,
+        expiryDate: offer.expiryDate,
+      });
       this.db
-        .prepare(`UPDATE offers SET status = 'EXPIRED', updated_at = ? WHERE id = ?`)
-        .run(new Date().toISOString(), offerId);
-      return this.getOfferById(offerId);
+        .prepare(`UPDATE offers SET status = 'EXPIRED', integrity_hmac = ?, updated_at = ? WHERE id = ?`)
+        .run(updatedHmac, updatedAt, offerId);
+      return { ...offer, status: 'EXPIRED', integrityHmac: updatedHmac, updatedAt };
     }
     return offer;
   }
@@ -1028,17 +1297,25 @@ export class SqliteDataStore implements DataStore {
     return row ? this.mapShare(row) : null;
   }
 
-  async listSharesForOffer(offerId: string): Promise<StoredSalaryShare[]> {
+  async listSharesForOffer(
+    offerId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<StoredSalaryShare[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM salary_shares WHERE offer_id = ? ORDER BY created_at DESC')
-      .all(offerId) as Record<string, unknown>[];
+      .prepare('SELECT * FROM salary_shares WHERE offer_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(offerId, limit, offset) as Record<string, unknown>[];
     return rows.map((r) => this.mapShare(r));
   }
 
-  async listSharesByOwner(ownerUid: string): Promise<StoredSalaryShare[]> {
+  async listSharesByOwner(
+    ownerUid: string,
+    pagination?: ListPaginationOptions
+  ): Promise<StoredSalaryShare[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM salary_shares WHERE owner_uid = ? ORDER BY created_at DESC')
-      .all(ownerUid) as Record<string, unknown>[];
+      .prepare('SELECT * FROM salary_shares WHERE owner_uid = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(ownerUid, limit, offset) as Record<string, unknown>[];
     return rows.map((r) => this.mapShare(r));
   }
 
@@ -1066,6 +1343,7 @@ export class SqliteDataStore implements DataStore {
           `UPDATE fraud_reports SET reporter_email = '[DELETED_USER]' WHERE reporter_uid = ?`
         )
         .run(uid);
+      this.db.prepare('DELETE FROM hr_members WHERE uid = ?').run(uid);
       this.db.prepare('DELETE FROM users WHERE uid = ?').run(uid);
       this.insertAuditSync(auditLog);
       return { revokedShares: Number(shareRes.changes || 0) };
@@ -1086,13 +1364,10 @@ export class SqliteDataStore implements DataStore {
         throw new StoreConflictError('Not authorized to revoke this share.', 'FORBIDDEN');
       }
       const now = new Date().toISOString();
-      this.db
-        .prepare('UPDATE salary_shares SET revoked = 1, revoked_at = ? WHERE id = ?')
-        .run(now, shareId);
-      this.insertAuditSync(auditLog);
       const updated = this.db
-        .prepare('SELECT * FROM salary_shares WHERE id = ?')
-        .get(shareId) as Record<string, unknown>;
+        .prepare('UPDATE salary_shares SET revoked = 1, revoked_at = ? WHERE id = ? RETURNING *')
+        .get(now, shareId) as Record<string, unknown>;
+      this.insertAuditSync(auditLog);
       return this.mapShare(updated);
     });
   }
@@ -1143,21 +1418,42 @@ export class SqliteDataStore implements DataStore {
     return row ? this.mapFraudReport(row) : null;
   }
 
-  async listFraudReports(status?: FraudReportStatus): Promise<FraudReport[]> {
+  async listFraudReports(
+    status?: FraudReportStatus,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = status
       ? (this.db
-          .prepare('SELECT * FROM fraud_reports WHERE status = ? ORDER BY created_at DESC')
-          .all(status) as Record<string, unknown>[])
+          .prepare('SELECT * FROM fraud_reports WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+          .all(status, limit, offset) as Record<string, unknown>[])
       : (this.db
-          .prepare('SELECT * FROM fraud_reports ORDER BY created_at DESC')
-          .all() as Record<string, unknown>[]);
+          .prepare('SELECT * FROM fraud_reports ORDER BY created_at DESC LIMIT ? OFFSET ?')
+          .all(limit, offset) as Record<string, unknown>[]);
     return rows.map((r) => this.mapFraudReport(r));
   }
 
-  async listFraudReportsByReporter(reporterUid: string): Promise<FraudReport[]> {
+  async listFraudReportsByReporter(
+    reporterUid: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM fraud_reports WHERE reporter_uid = ? ORDER BY created_at DESC')
-      .all(reporterUid) as Record<string, unknown>[];
+      .prepare('SELECT * FROM fraud_reports WHERE reporter_uid = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(reporterUid, limit, offset) as Record<string, unknown>[];
+    return rows.map((r) => this.mapFraudReport(r));
+  }
+
+  async listFraudReportsByCompany(
+    verifiedCompanyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM fraud_reports WHERE verified_company_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+      )
+      .all(verifiedCompanyId, limit, offset) as Record<string, unknown>[];
     return rows.map((r) => this.mapFraudReport(r));
   }
 
@@ -1170,17 +1466,15 @@ export class SqliteDataStore implements DataStore {
     auditLog: AuditLogEntry;
   }): Promise<FraudReport> {
     return this.runTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT * FROM fraud_reports WHERE id = ?')
-        .get(params.reportId) as Record<string, unknown> | undefined;
-      if (!existing) throw new StoreNotFoundError('Fraud report not found.');
-
       const now = new Date().toISOString();
-      this.db
+      const updated = this.db
         .prepare(
-          `UPDATE fraud_reports SET status = ?, moderator_uid = ?, moderation_reason = ?, moderated_at = ?, updated_at = ? WHERE id = ?`
+          `UPDATE fraud_reports SET status = ?, moderator_uid = ?, moderation_reason = ?, moderated_at = ?, updated_at = ? WHERE id = ? RETURNING *`
         )
-        .run(params.status, params.moderatorUid, params.reason, now, now, params.reportId);
+        .get(params.status, params.moderatorUid, params.reason, now, now, params.reportId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!updated) throw new StoreNotFoundError('Fraud report not found.');
 
       if (params.status === 'APPROVED' && params.blacklistEntry) {
         const b = params.blacklistEntry;
@@ -1210,12 +1504,13 @@ export class SqliteDataStore implements DataStore {
             b.nextReviewAt,
             b.active ? 1 : 0
           );
+      } else if (params.status === 'REJECTED') {
+        this.db
+          .prepare('UPDATE blacklist_entries SET active = 0 WHERE source_report_id = ?')
+          .run(params.reportId);
       }
 
       this.insertAuditSync(params.auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM fraud_reports WHERE id = ?')
-        .get(params.reportId) as Record<string, unknown>;
       return this.mapFraudReport(updated);
     });
   }
@@ -1226,41 +1521,43 @@ export class SqliteDataStore implements DataStore {
     auditLog: AuditLogEntry
   ): Promise<FraudReport> {
     return this.runTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT * FROM fraud_reports WHERE id = ?')
-        .get(reportId) as Record<string, unknown> | undefined;
-      if (!existing) throw new StoreNotFoundError('Fraud report not found.');
-
       const now = new Date().toISOString();
-      this.db
+      const updated = this.db
         .prepare(
-          `UPDATE fraud_reports SET status = 'APPEALED', company_appeal_note = ?, appealed_at = ?, updated_at = ? WHERE id = ?`
+          `UPDATE fraud_reports SET status = 'APPEALED', company_appeal_note = ?, appealed_at = ?, updated_at = ? WHERE id = ? RETURNING *`
         )
-        .run(appealNote, now, now, reportId);
+        .get(appealNote, now, now, reportId) as Record<string, unknown> | undefined;
+      if (!updated) throw new StoreNotFoundError('Fraud report not found.');
 
       this.insertAuditSync(auditLog);
-      const updated = this.db
-        .prepare('SELECT * FROM fraud_reports WHERE id = ?')
-        .get(reportId) as Record<string, unknown>;
       return this.mapFraudReport(updated);
     });
   }
 
-  async listActiveBlacklist(type?: FraudIndicatorType): Promise<BlacklistEntry[]> {
+  async listActiveBlacklist(
+    type?: FraudIndicatorType,
+    pagination?: ListPaginationOptions
+  ): Promise<BlacklistEntry[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = type
       ? (this.db
-          .prepare('SELECT * FROM blacklist_entries WHERE active = 1 AND indicator_type = ? ORDER BY approved_at DESC')
-          .all(type) as Record<string, unknown>[])
+          .prepare(
+            'SELECT * FROM blacklist_entries WHERE active = 1 AND indicator_type = ? ORDER BY approved_at DESC LIMIT ? OFFSET ?'
+          )
+          .all(type, limit, offset) as Record<string, unknown>[])
       : (this.db
-          .prepare('SELECT * FROM blacklist_entries WHERE active = 1 ORDER BY approved_at DESC')
-          .all() as Record<string, unknown>[]);
+          .prepare(
+            'SELECT * FROM blacklist_entries WHERE active = 1 ORDER BY approved_at DESC LIMIT ? OFFSET ?'
+          )
+          .all(limit, offset) as Record<string, unknown>[]);
     return rows.map((r) => this.mapBlacklistEntry(r));
   }
 
-  async listAllBlacklistEntries(): Promise<BlacklistEntry[]> {
+  async listAllBlacklistEntries(pagination?: ListPaginationOptions): Promise<BlacklistEntry[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const rows = this.db
-      .prepare('SELECT * FROM blacklist_entries ORDER BY approved_at DESC')
-      .all() as Record<string, unknown>[];
+      .prepare('SELECT * FROM blacklist_entries ORDER BY approved_at DESC LIMIT ? OFFSET ?')
+      .all(limit, offset) as Record<string, unknown>[];
     return rows.map((r) => this.mapBlacklistEntry(r));
   }
 
@@ -1268,16 +1565,30 @@ export class SqliteDataStore implements DataStore {
     indicators: { type: FraudIndicatorType; normalizedValue: string }[]
   ): Promise<BlacklistEntry[]> {
     if (indicators.length === 0) return [];
+    const grouped = new Map<FraudIndicatorType, string[]>();
+    for (const ind of indicators) {
+      const list = grouped.get(ind.type);
+      if (list) {
+        if (!list.includes(ind.normalizedValue)) list.push(ind.normalizedValue);
+      } else {
+        grouped.set(ind.type, [ind.normalizedValue]);
+      }
+    }
     const results: BlacklistEntry[] = [];
     const seen = new Set<string>();
-    const stmt = this.db.prepare(
-      'SELECT * FROM blacklist_entries WHERE active = 1 AND indicator_type = ? AND normalized_value = ?'
-    );
-    for (const ind of indicators) {
-      const row = stmt.get(ind.type, ind.normalizedValue) as Record<string, unknown> | undefined;
-      if (row && !seen.has(String(row.id))) {
-        seen.add(String(row.id));
-        results.push(this.mapBlacklistEntry(row));
+    for (const [indicatorType, values] of grouped) {
+      const placeholders = values.map(() => '?').join(', ');
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM blacklist_entries WHERE active = 1 AND indicator_type = ? AND normalized_value IN (${placeholders})`
+        )
+        .all(indicatorType, ...values) as Record<string, unknown>[];
+      for (const row of rows) {
+        const id = String(row.id);
+        if (!seen.has(id)) {
+          seen.add(id);
+          results.push(this.mapBlacklistEntry(row));
+        }
       }
     }
     return results;
@@ -1290,18 +1601,13 @@ export class SqliteDataStore implements DataStore {
     auditLog: AuditLogEntry
   ): Promise<BlacklistEntry> {
     return this.runTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT * FROM blacklist_entries WHERE id = ?')
-        .get(entryId) as Record<string, unknown> | undefined;
-      if (!existing) throw new StoreNotFoundError('Blacklist entry not found.');
-
-      this.db
-        .prepare('UPDATE blacklist_entries SET active = ?, next_review_at = ? WHERE id = ?')
-        .run(active ? 1 : 0, nextReviewAt, entryId);
-      this.insertAuditSync(auditLog);
       const updated = this.db
-        .prepare('SELECT * FROM blacklist_entries WHERE id = ?')
-        .get(entryId) as Record<string, unknown>;
+        .prepare(
+          'UPDATE blacklist_entries SET active = ?, next_review_at = ? WHERE id = ? RETURNING *'
+        )
+        .get(active ? 1 : 0, nextReviewAt, entryId) as Record<string, unknown> | undefined;
+      if (!updated) throw new StoreNotFoundError('Blacklist entry not found.');
+      this.insertAuditSync(auditLog);
       return this.mapBlacklistEntry(updated);
     });
   }
@@ -1310,15 +1616,37 @@ export class SqliteDataStore implements DataStore {
     this.insertAuditSync(entry);
   }
 
-  async listAuditLogs(filter?: { companyId?: string; limit?: number }): Promise<AuditLogEntry[]> {
-    const limit = Math.min(filter?.limit ?? 100, 500);
-    const rows = filter?.companyId
-      ? (this.db
-          .prepare('SELECT * FROM audit_logs WHERE company_id = ? ORDER BY created_at DESC LIMIT ?')
-          .all(filter.companyId, limit) as Record<string, unknown>[])
-      : (this.db
-          .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?')
-          .all(limit) as Record<string, unknown>[]);
+  async listAuditLogs(filter?: {
+    companyId?: string;
+    action?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AuditLogEntry[]> {
+    const { limit, offset } = resolveListPagination(filter, 500);
+    let rows: Record<string, unknown>[];
+    if (filter?.companyId && filter?.action) {
+      rows = this.db
+        .prepare(
+          'SELECT * FROM audit_logs WHERE company_id = ? AND action = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+        )
+        .all(filter.companyId, filter.action, limit, offset) as Record<string, unknown>[];
+    } else if (filter?.companyId) {
+      rows = this.db
+        .prepare(
+          'SELECT * FROM audit_logs WHERE company_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+        )
+        .all(filter.companyId, limit, offset) as Record<string, unknown>[];
+    } else if (filter?.action) {
+      rows = this.db
+        .prepare(
+          'SELECT * FROM audit_logs WHERE action = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+        )
+        .all(filter.action, limit, offset) as Record<string, unknown>[];
+    } else {
+      rows = this.db
+        .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ? OFFSET ?')
+        .all(limit, offset) as Record<string, unknown>[];
+    }
 
     return rows.map((r) => ({
       id: String(r.id),

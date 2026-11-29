@@ -16,7 +16,7 @@ import {
 } from '../components/MotionPrimitives';
 
 export function HrDashboard() {
-  const { user, company, mode, demoSignIn } = useAuth();
+  const { user, company, mode, loading: authLoading, demoSignIn, openAuthModal } = useAuth();
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -24,9 +24,13 @@ export function HrDashboard() {
   const [reviseTarget, setReviseTarget] = useState<OfferRecord | null>(null);
   const [reviseFile, setReviseFile] = useState<File | null>(null);
   const [reviseRole, setReviseRole] = useState('');
+  const [reviseCurrency, setReviseCurrency] = useState('USD');
   const [reviseBase, setReviseBase] = useState('');
   const [reviseBonus, setReviseBonus] = useState('');
   const [reviseCtc, setReviseCtc] = useState('');
+  const [reviseIssuanceDate, setReviseIssuanceDate] = useState('');
+  const [reviseJoiningDate, setReviseJoiningDate] = useState('');
+  const [reviseExpiryDate, setReviseExpiryDate] = useState('');
   const [reviseReason, setReviseReason] = useState('');
 
   const [revokeTarget, setRevokeTarget] = useState<OfferRecord | null>(null);
@@ -63,9 +67,13 @@ export function HrDashboard() {
       const fd = new FormData();
       fd.append('pdf', reviseFile);
       if (reviseRole) fd.append('roleTitle', reviseRole);
+      if (reviseCurrency) fd.append('currency', reviseCurrency);
       if (reviseBase) fd.append('baseSalary', reviseBase);
       if (reviseBonus) fd.append('bonus', reviseBonus);
       if (reviseCtc) fd.append('ctc', reviseCtc);
+      if (reviseIssuanceDate) fd.append('issuanceDate', reviseIssuanceDate);
+      if (reviseJoiningDate) fd.append('joiningDate', reviseJoiningDate);
+      if (reviseExpiryDate) fd.append('expiryDate', reviseExpiryDate);
       if (reviseReason) fd.append('revisionReason', reviseReason);
       await api.reviseOffer(reviseTarget.id, fd);
       setReviseTarget(null);
@@ -95,6 +103,15 @@ export function HrDashboard() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="space-y-4">
+        <SkeletonBlock className="h-20" />
+        <SkeletonBlock className="h-56" />
+      </div>
+    );
+  }
+
   if (!user || (user.role !== 'HR' && user.role !== 'COMPANY_ADMIN')) {
     return (
       <PageTransition>
@@ -106,18 +123,29 @@ export function HrDashboard() {
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Active, authorized HR accounts belonging to a moderator-approved company can issue, revise, or revoke offers.
           </p>
-          {mode === 'local-demo' && (
-            <SpringButton
-              onClick={() => demoSignIn('hr@northstar-demo.example')}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In as Demo HR
-            </SpringButton>
-          )}
+          <div className="flex flex-wrap justify-center gap-2">
+            {mode === 'local-demo' ? (
+              <SpringButton
+                onClick={() => demoSignIn('hr@northstar-demo.example')}
+                className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+              >
+                Sign In as Demo HR
+              </SpringButton>
+            ) : (
+              <SpringButton
+                onClick={openAuthModal}
+                className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+              >
+                Sign In
+              </SpringButton>
+            )}
+          </div>
         </SpringCard>
       </PageTransition>
     );
   }
+
+  const canIssue = company?.status === 'APPROVED' && (user.role === 'COMPANY_ADMIN' || user.hrStatus === 'ACTIVE');
 
   return (
     <PageTransition className="space-y-6">
@@ -139,13 +167,19 @@ export function HrDashboard() {
           </div>
         </div>
 
-        <Link
-          to="/hr/issue"
-          className="inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 hover:bg-blue-500"
-        >
-          <FilePlus2 className="h-4 w-4" />
-          Issue Offer
-        </Link>
+        {canIssue ? (
+          <Link
+            to="/hr/issue"
+            className="inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 hover:bg-blue-500"
+          >
+            <FilePlus2 className="h-4 w-4" />
+            Issue Offer
+          </Link>
+        ) : (
+          <span className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            Issuance paused ({company?.status !== 'APPROVED' ? `Company ${company?.status}` : 'HR Suspended'})
+          </span>
+        )}
       </div>
 
       {error && (
@@ -215,9 +249,13 @@ export function HrDashboard() {
                           onClick={() => {
                             setReviseTarget(offer);
                             setReviseRole(offer.roleTitle);
+                            setReviseCurrency(offer.currency);
                             setReviseBase(String(offer.baseSalary));
                             setReviseBonus(String(offer.bonus));
                             setReviseCtc(String(offer.ctc));
+                            setReviseIssuanceDate(offer.issuanceDate);
+                            setReviseJoiningDate(offer.joiningDate);
+                            setReviseExpiryDate(offer.expiryDate);
                             setReviseReason('');
                           }}
                           className="inline-flex items-center gap-1 rounded-full border border-cyan-300/60 dark:border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
@@ -263,15 +301,23 @@ export function HrDashboard() {
                 className="ot-input text-xs"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <input
                 placeholder="Role Title"
                 value={reviseRole}
                 onChange={(e) => setReviseRole(e.target.value)}
-                className="ot-input"
+                className="ot-input col-span-2 sm:col-span-2"
+              />
+              <input
+                maxLength={6}
+                placeholder="Currency"
+                value={reviseCurrency}
+                onChange={(e) => setReviseCurrency(e.target.value.toUpperCase())}
+                className="ot-input font-mono"
               />
               <input
                 type="number"
+                min={0}
                 placeholder="Base Salary"
                 value={reviseBase}
                 onChange={(e) => setReviseBase(e.target.value)}
@@ -279,6 +325,7 @@ export function HrDashboard() {
               />
               <input
                 type="number"
+                min={0}
                 placeholder="Bonus"
                 value={reviseBonus}
                 onChange={(e) => setReviseBonus(e.target.value)}
@@ -286,11 +333,47 @@ export function HrDashboard() {
               />
               <input
                 type="number"
+                min={1}
                 placeholder="Total CTC"
                 value={reviseCtc}
                 onChange={(e) => setReviseCtc(e.target.value)}
                 className="ot-input"
               />
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Issuance
+                </label>
+                <input
+                  type="date"
+                  value={reviseIssuanceDate}
+                  onChange={(e) => setReviseIssuanceDate(e.target.value)}
+                  className="ot-input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Joining
+                </label>
+                <input
+                  type="date"
+                  value={reviseJoiningDate}
+                  onChange={(e) => setReviseJoiningDate(e.target.value)}
+                  className="ot-input text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Expiry
+                </label>
+                <input
+                  type="date"
+                  value={reviseExpiryDate}
+                  onChange={(e) => setReviseExpiryDate(e.target.value)}
+                  className="ot-input text-xs"
+                />
+              </div>
             </div>
             <input
               placeholder="Revision Reason"

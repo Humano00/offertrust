@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { SharedOfferPublicView } from '../../../shared/types.js';
 import { config } from '../config.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import {
   generateDemoOtp,
   generateId,
@@ -10,7 +11,11 @@ import {
   safeTimingEqual,
   sha256String,
 } from '../security/crypto.js';
-import { CreateShareSchema, normalizeEmail } from '../security/validators.js';
+import {
+  CreateShareSchema,
+  normalizeEmail,
+  parsePaginationQuery,
+} from '../security/validators.js';
 import { StoreConflictError, StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
 
@@ -25,12 +30,7 @@ export function createShareRoutes(
   shareViewLimiter: ReturnType<typeof import('express-rate-limit').default>
 ) {
   const router = Router();
-
-  function setNoStoreHeaders(res: import('express').Response) {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-  }
+  router.use(noStoreMiddleware);
 
   // Candidate: create a private salary share bound to the current active offer version
   router.post('/', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
@@ -64,11 +64,35 @@ export function createShareRoutes(
         return;
       }
 
-      const company = await store.getCompanyById(offer.companyId);
+      const [company, hrMemberCheck, issuerUserCheck] = await Promise.all([
+        store.getCompanyById(offer.companyId),
+        store.getHrMember(offer.companyId, offer.issuedByUid),
+        store.getUserByUid(offer.issuedByUid),
+      ]);
       if (!company || company.status !== 'APPROVED') {
         res.status(409).json({
           error: 'Cannot share an offer whose issuer company is not approved.',
           code: 'ISSUER_NOT_APPROVED',
+        });
+        return;
+      }
+      const isCompanyAdminIssuerCheck = Boolean(
+        company.adminUid === offer.issuedByUid &&
+          issuerUserCheck &&
+          issuerUserCheck.role === 'COMPANY_ADMIN' &&
+          issuerUserCheck.companyId === company.id
+      );
+      if (
+        !isCompanyAdminIssuerCheck &&
+        (!hrMemberCheck ||
+          hrMemberCheck.status !== 'ACTIVE' ||
+          !issuerUserCheck ||
+          issuerUserCheck.role !== 'HR' ||
+          issuerUserCheck.hrStatus !== 'ACTIVE')
+      ) {
+        res.status(409).json({
+          error: 'Cannot share an offer whose issuing HR account is suspended.',
+          code: 'ISSUER_SUSPENDED',
         });
         return;
       }
@@ -118,7 +142,6 @@ export function createShareRoutes(
         }
       );
 
-      setNoStoreHeaders(res);
       res.status(201).json({
         share: {
           id: created.id,
@@ -157,8 +180,7 @@ export function createShareRoutes(
         return;
       }
 
-      const shares = await store.listSharesForOffer(offerId);
-      setNoStoreHeaders(res);
+      const shares = await store.listSharesForOffer(offerId, parsePaginationQuery(req.query));
       res.json({
         shares: shares.map((s) => ({
           id: s.id,
@@ -196,7 +218,6 @@ export function createShareRoutes(
         createdAt: new Date().toISOString(),
       });
 
-      setNoStoreHeaders(res);
       res.json({
         share: {
           id: updated.id,
@@ -223,10 +244,6 @@ export function createShareRoutes(
   router.get(
     '/meta/:token',
     shareViewLimiter,
-    (_req, res, next) => {
-      setNoStoreHeaders(res);
-      next();
-    },
     async (req, res, next) => {
       try {
         const token = String(req.params.token || '');
@@ -258,8 +275,6 @@ export function createShareRoutes(
     authMiddleware.optionalAuth,
     async (req: AuthenticatedRequest, res, next) => {
       try {
-        setNoStoreHeaders(res);
-
         const rawToken = String(req.params.token || '');
         if (!rawToken || rawToken.length < 16) {
           res.status(404).json({ error: 'Share link is invalid.', code: 'SHARE_NOT_FOUND' });
@@ -331,7 +346,13 @@ export function createShareRoutes(
           return;
         }
 
-        const company = await store.getCompanyById(offer.companyId);
+        const [company, hrMember, issuerUser] = await Promise.all([
+          store.getCompanyById(offer.companyId),
+          store.getHrMember(offer.companyId, offer.issuedByUid),
+          req.user && req.user.uid === offer.issuedByUid
+            ? Promise.resolve(req.user)
+            : store.getUserByUid(offer.issuedByUid),
+        ]);
         if (!company || company.status !== 'APPROVED') {
           res.status(410).json({
             error: 'The issuing company is currently suspended or not approved.',
@@ -339,12 +360,19 @@ export function createShareRoutes(
           });
           return;
         }
-
-        const hrMember = await store.getHrMember(offer.companyId, offer.issuedByUid);
-        const issuerUser = await store.getUserByUid(offer.issuedByUid);
+        const isCompanyAdminIssuer = Boolean(
+          company.adminUid === offer.issuedByUid &&
+            issuerUser &&
+            issuerUser.role === 'COMPANY_ADMIN' &&
+            issuerUser.companyId === company.id
+        );
         if (
-          issuerUser?.role === 'HR' &&
-          (!hrMember || hrMember.status !== 'ACTIVE' || issuerUser.hrStatus !== 'ACTIVE')
+          !isCompanyAdminIssuer &&
+          (!hrMember ||
+            hrMember.status !== 'ACTIVE' ||
+            !issuerUser ||
+            issuerUser.role !== 'HR' ||
+            issuerUser.hrStatus !== 'ACTIVE')
         ) {
           res.status(410).json({
             error: 'The issuing HR account is suspended.',
@@ -354,17 +382,19 @@ export function createShareRoutes(
         }
 
         const nowIso = new Date().toISOString();
-        await store.recordShareAccess(share.id, nowIso);
-        await store.appendAuditLog({
-          id: generateId('audit'),
-          actorUid: req.user?.uid || 'verified_recipient',
-          actorEmail: share.recipientEmail,
-          actorRole: req.user?.role || 'CANDIDATE',
-          action: 'SALARY_SHARE_ACCESSED',
-          targetType: 'SHARE',
-          targetId: share.id,
-          createdAt: nowIso,
-        });
+        await Promise.all([
+          store.recordShareAccess(share.id, nowIso),
+          store.appendAuditLog({
+            id: generateId('audit'),
+            actorUid: req.user?.uid || 'verified_recipient',
+            actorEmail: share.recipientEmail,
+            actorRole: req.user?.role || 'CANDIDATE',
+            action: 'SALARY_SHARE_ACCESSED',
+            targetType: 'SHARE',
+            targetId: share.id,
+            createdAt: nowIso,
+          }),
+        ]);
 
         // Strict server-side allowlisted response fields. Hidden fields are NEVER present.
         const allowed = new Set(share.allowedFields);

@@ -45,6 +45,47 @@ export function verifyRecordHmac(
   return crypto.timingSafeEqual(a, b);
 }
 
+export function computeCompanyHmac(
+  secret: string,
+  company: { id: string; domain: string; status: string; adminUid: string }
+): string {
+  return computeRecordHmac(secret, {
+    type: 'COMPANY_V1',
+    id: company.id,
+    domain: company.domain.toLowerCase(),
+    status: company.status,
+    adminUid: company.adminUid,
+  });
+}
+
+export function computeOfferHmac(
+  secret: string,
+  offer: {
+    id: string;
+    companyId: string;
+    offerReference: string;
+    candidateEmailNormalized: string;
+    currentVersion: number;
+    currentPdfSha256: string;
+    status: string;
+    issuanceDate: string;
+    expiryDate: string;
+  }
+): string {
+  return computeRecordHmac(secret, {
+    type: 'OFFER_V1',
+    id: offer.id,
+    companyId: offer.companyId,
+    offerReference: offer.offerReference,
+    candidateEmailNormalized: offer.candidateEmailNormalized,
+    currentVersion: offer.currentVersion,
+    currentPdfSha256: offer.currentPdfSha256,
+    status: offer.status,
+    issuanceDate: offer.issuanceDate,
+    expiryDate: offer.expiryDate,
+  });
+}
+
 export function safeTimingEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');

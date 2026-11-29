@@ -1,12 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Company, UserProfile } from '../../../shared/types';
-import { api, getStoredToken, setStoredToken } from '../lib/api';
+import { api, getStoredToken, setStoredToken, setTokenResolver } from '../lib/api';
 import {
   firebaseLogout,
   firebaseRegisterEmail,
+  firebaseResetPassword,
   firebaseSignInEmail,
   firebaseSignInGoogle,
+  getFreshFirebaseIdToken,
   isFirebaseWebConfigured,
+  subscribeFirebaseIdToken,
 } from '../lib/firebaseClient';
 
 interface AuthContextValue {
@@ -16,11 +19,15 @@ interface AuthContextValue {
   aiConfigured: boolean;
   firebaseWebConfigured: boolean;
   loading: boolean;
+  authModalOpen: boolean;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
   refreshAuth: () => Promise<void>;
   demoSignIn: (email: string, displayName?: string) => Promise<void>;
   firebaseEmailSignIn: (email: string, password: string) => Promise<void>;
   firebaseEmailRegister: (email: string, password: string) => Promise<void>;
   firebaseGoogleSignIn: () => Promise<void>;
+  firebaseSendPasswordReset: (email: string) => Promise<void>;
   signOut: () => void;
 }
 
@@ -32,6 +39,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [mode, setMode] = useState<'firebase' | 'local-demo'>('local-demo');
   const [aiConfigured, setAiConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const openAuthModal = useCallback(() => setAuthModalOpen(true), []);
+  const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -39,12 +50,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMode(cfg.mode);
       setAiConfigured(cfg.aiConfigured);
 
-      const token = getStoredToken();
+      if (cfg.mode === 'firebase') {
+        setTokenResolver(getFreshFirebaseIdToken);
+      } else {
+        setTokenResolver(null);
+      }
+
+      const fresh = cfg.mode === 'firebase' ? await getFreshFirebaseIdToken() : null;
+      const token = fresh || getStoredToken();
       if (!token) {
         setUser(null);
         setCompany(null);
         return;
       }
+      if (fresh) setStoredToken(fresh);
 
       const me = await api.getMe();
       setUser(me.user);
@@ -61,6 +80,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshAuth();
   }, [refreshAuth]);
+
+  useEffect(() => {
+    if (mode !== 'firebase') return;
+    const unsub = subscribeFirebaseIdToken((freshToken) => {
+      if (freshToken) {
+        setStoredToken(freshToken);
+      }
+    });
+    return unsub;
+  }, [mode]);
 
   const demoSignIn = useCallback(async (email: string, displayName?: string) => {
     const res = await api.demoLogin(email, displayName);
@@ -88,6 +117,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await refreshAuth();
   }, [refreshAuth]);
 
+  const firebaseSendPasswordReset = useCallback(async (email: string) => {
+    await firebaseResetPassword(email);
+  }, []);
+
   const signOut = useCallback(() => {
     setStoredToken(null);
     setUser(null);
@@ -104,11 +137,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         aiConfigured,
         firebaseWebConfigured: isFirebaseWebConfigured,
         loading,
+        authModalOpen,
+        openAuthModal,
+        closeAuthModal,
         refreshAuth,
         demoSignIn,
         firebaseEmailSignIn,
         firebaseEmailRegister,
         firebaseGoogleSignIn,
+        firebaseSendPasswordReset,
         signOut,
       }}
     >

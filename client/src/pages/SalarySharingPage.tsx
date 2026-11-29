@@ -10,6 +10,7 @@ import {
   PageTransition,
   SPRING_BOUNCY,
   SPRING_SNAPPY,
+  SkeletonBlock,
   SpringButton,
   SpringCard,
 } from '../components/MotionPrimitives';
@@ -25,7 +26,7 @@ const FIELD_OPTIONS: { key: ShareableField; label: string; hint: string }[] = [
 
 export function SalarySharingPage() {
   const { offerId } = useParams<{ offerId: string }>();
-  const { user, mode } = useAuth();
+  const { user, mode, loading: authLoading, openAuthModal } = useAuth();
   const [offer, setOffer] = useState<OfferRecord | null>(null);
   const [shares, setShares] = useState<
     {
@@ -118,11 +119,21 @@ export function SalarySharingPage() {
     }
   };
 
+  if (authLoading) {
+    return <SkeletonBlock className="h-64 max-w-3xl mx-auto" />;
+  }
+
   if (!user) {
     return (
       <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-          Sign in as the candidate owner to manage private salary shares.
+        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4 text-sm text-slate-500 dark:text-slate-400">
+          <p>Sign in as the candidate owner to manage private salary shares.</p>
+          <SpringButton
+            onClick={openAuthModal}
+            className="rounded-full bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+          >
+            Sign In
+          </SpringButton>
         </SpringCard>
       </PageTransition>
     );

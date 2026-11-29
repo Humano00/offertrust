@@ -4,6 +4,7 @@ import type { AuthVerifier } from '../auth/authProvider.js';
 import { AuthVerificationError } from '../auth/authProvider.js';
 import type { DataStore } from '../store/types.js';
 import { config } from '../config.js';
+import { computeCompanyHmac, verifyRecordHmac } from '../security/crypto.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: UserProfile;
@@ -33,7 +34,11 @@ export function createAuthMiddleware(store: DataStore, verifier: AuthVerifier) {
       // Check if user was pre-invited by email (e.g., HR invite)
       const byEmail = await store.getUserByEmail(identity.email);
       if (byEmail) {
-        user = byEmail;
+        if (byEmail.uid !== identity.uid) {
+          user = await store.migrateUserUid(byEmail.uid, identity.uid);
+        } else {
+          user = byEmail;
+        }
       } else {
         const isAllowlistedModerator = config.moderatorAllowlist.has(identity.email.toLowerCase());
         user = await store.upsertUser({
@@ -132,6 +137,27 @@ export function createAuthMiddleware(store: DataStore, verifier: AuthVerifier) {
       const company = await store.getCompanyById(req.user.companyId);
       if (!company) {
         res.status(403).json({ error: 'Associated company record not found.', code: 'NO_COMPANY' });
+        return;
+      }
+      const hmacCheckEnabled = Boolean(process.env.APP_HMAC_SECRET) || config.nodeEnv === 'production';
+      if (
+        hmacCheckEnabled &&
+        !verifyRecordHmac(
+          config.hmacSecret,
+          {
+            type: 'COMPANY_V1',
+            id: company.id,
+            domain: company.domain.toLowerCase(),
+            status: company.status,
+            adminUid: company.adminUid,
+          },
+          company.integrityHmac
+        )
+      ) {
+        res.status(403).json({
+          error: 'Company record failed integrity verification.',
+          code: 'INTEGRITY_ERROR',
+        });
         return;
       }
       if (company.status !== 'APPROVED') {

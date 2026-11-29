@@ -7,6 +7,7 @@ import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import {
   PageTransition,
   SegmentedTabs,
+  SkeletonBlock,
   SpringButton,
   SpringCard,
 } from '../components/MotionPrimitives';
@@ -14,7 +15,7 @@ import {
 type ModTab = 'companies' | 'reports' | 'blacklist' | 'logs';
 
 export function ModeratorDashboard() {
-  const { user, mode, demoSignIn } = useAuth();
+  const { user, mode, loading: authLoading, demoSignIn, openAuthModal } = useAuth();
   const [activeTab, setActiveTab] = useState<ModTab>('companies');
   const [companies, setCompanies] = useState<Company[]>([]);
   const [reports, setReports] = useState<FraudReport[]>([]);
@@ -83,6 +84,15 @@ export function ModeratorDashboard() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="space-y-4">
+        <SkeletonBlock className="h-20" />
+        <SkeletonBlock className="h-56" />
+      </div>
+    );
+  }
+
   if (!user || user.role !== 'MODERATOR') {
     return (
       <PageTransition>
@@ -94,12 +104,19 @@ export function ModeratorDashboard() {
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Access is restricted by the server-side moderator allowlist.
           </p>
-          {mode === 'local-demo' && (
+          {mode === 'local-demo' ? (
             <SpringButton
               onClick={() => demoSignIn('moderator@offertrust.demo')}
               className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
             >
               Sign In as Demo Moderator
+            </SpringButton>
+          ) : (
+            <SpringButton
+              onClick={openAuthModal}
+              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
+            >
+              Sign In
             </SpringButton>
           )}
         </SpringCard>
@@ -169,32 +186,38 @@ export function ModeratorDashboard() {
                   <div className="text-slate-500 dark:text-slate-400">
                     Admin: {c.adminEmail} · {c.website}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      placeholder="Moderation reason (min 5 chars)..."
-                      value={reasons[c.id] || ''}
-                      onChange={(e) => setReasons((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                      className="ot-input text-xs flex-1 min-w-[200px]"
-                    />
-                    <SpringButton
-                      onClick={() => handleCompanyDecision(c.id, 'APPROVED')}
-                      className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 cursor-pointer"
-                    >
-                      Approve
-                    </SpringButton>
-                    <SpringButton
-                      onClick={() => handleCompanyDecision(c.id, 'REJECTED')}
-                      className="rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3.5 py-1.5 font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
-                    >
-                      Reject
-                    </SpringButton>
-                    <SpringButton
-                      onClick={() => handleCompanyDecision(c.id, 'SUSPENDED')}
-                      className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-1.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
-                    >
-                      Suspend
-                    </SpringButton>
-                  </div>
+                  {c.status === 'REJECTED' ? (
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Rejected registrations are final — domain lock released for clean re-submission.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        placeholder="Moderation reason (min 5 chars)..."
+                        value={reasons[c.id] || ''}
+                        onChange={(e) => setReasons((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                        className="ot-input text-xs flex-1 min-w-[200px]"
+                      />
+                      <SpringButton
+                        onClick={() => handleCompanyDecision(c.id, 'APPROVED')}
+                        className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                      >
+                        Approve
+                      </SpringButton>
+                      <SpringButton
+                        onClick={() => handleCompanyDecision(c.id, 'REJECTED')}
+                        className="rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3.5 py-1.5 font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        Reject
+                      </SpringButton>
+                      <SpringButton
+                        onClick={() => handleCompanyDecision(c.id, 'SUSPENDED')}
+                        className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-1.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        Suspend
+                      </SpringButton>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -207,13 +230,23 @@ export function ModeratorDashboard() {
               </h2>
               <div className="divide-y divide-slate-100 dark:divide-white/[0.06] text-xs">
                 {coldStartRequests.map((req) => (
-                  <div key={req.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-slate-700 dark:text-slate-300">
+                  <div key={req.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-slate-700 dark:text-slate-300">
                       <strong className="font-mono text-slate-900 dark:text-white">
                         {req.targetId}
                       </strong>{' '}
                       {req.metadata?.companyName ? `(${String(req.metadata.companyName)})` : ''}
-                    </span>
+                      {req.metadata?.hrContactEmail && (
+                        <span className="ml-2 font-mono text-slate-500 dark:text-slate-400">
+                          · HR: {String(req.metadata.hrContactEmail)}
+                        </span>
+                      )}
+                      {req.metadata?.note && (
+                        <span className="ml-2 text-slate-500 dark:text-slate-400">
+                          — {String(req.metadata.note)}
+                        </span>
+                      )}
+                    </div>
                     <span className="font-mono text-slate-400">{req.createdAt.slice(0, 10)}</span>
                   </div>
                 ))}

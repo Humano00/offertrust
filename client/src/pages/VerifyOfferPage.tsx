@@ -82,6 +82,10 @@ export function VerifyOfferPage() {
       setError('Please select or drop a PDF offer letter.');
       return;
     }
+    if (offerReference.trim() && !companyDomain.trim()) {
+      setError('Enter the employer’s Corporate Domain when supplying an Offer Reference.');
+      return;
+    }
     setError('');
     setSubmitting(true);
     try {

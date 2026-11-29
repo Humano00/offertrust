@@ -4,10 +4,10 @@ import { ArrowLeft, FileCheck2, Fingerprint, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { computeClientPdfPreview } from '../lib/hashPreview';
-import { PageTransition, SpringButton, SpringCard } from '../components/MotionPrimitives';
+import { PageTransition, SkeletonBlock, SpringButton, SpringCard } from '../components/MotionPrimitives';
 
 export function OfferIssuancePage() {
-  const { user, company } = useAuth();
+  const { user, company, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
   const [offerReference, setOfferReference] = useState('');
@@ -25,6 +25,10 @@ export function OfferIssuancePage() {
   const [pdfShaPreview, setPdfShaPreview] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  if (authLoading) {
+    return <SkeletonBlock className="h-72 max-w-2xl mx-auto" />;
+  }
 
   if (!user || (user.role !== 'HR' && user.role !== 'COMPANY_ADMIN')) {
     return (

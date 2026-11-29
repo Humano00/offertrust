@@ -10,9 +10,14 @@ export const PUBLIC_EMAIL_PROVIDERS = new Set([
   'yahoo.com',
   'yahoo.co.in',
   'yahoo.co.uk',
+  'ymail.com',
+  'rocketmail.com',
   'outlook.com',
+  'outlook.in',
   'hotmail.com',
+  'hotmail.co.uk',
   'live.com',
+  'live.co.uk',
   'msn.com',
   'icloud.com',
   'me.com',
@@ -20,17 +25,29 @@ export const PUBLIC_EMAIL_PROVIDERS = new Set([
   'aol.com',
   'proton.me',
   'protonmail.com',
+  'tuta.com',
+  'tutanota.com',
   'zoho.com',
+  'zohomail.com',
   'yandex.com',
   'mail.com',
+  'mail.ru',
   'gmx.com',
-  'tutanota.com',
+  'gmx.net',
+  'gmx.de',
+  'web.de',
   'rediffmail.com',
   'fastmail.com',
   'hey.com',
   'pm.me',
+  'duck.com',
   'qq.com',
   '163.com',
+  'mailinator.com',
+  'guerrillamail.com',
+  'temp-mail.org',
+  '10minutemail.com',
+  'yopmail.com',
 ]);
 
 export function normalizeEmail(email: string): string {
@@ -52,6 +69,30 @@ export function normalizeDomain(input: string): string {
   d = d.replace(/^www\./, '');
   d = d.replace(/\.+$/, '');
   return d;
+}
+
+export function expandDomainHierarchy(domain: string): string[] {
+  const norm = normalizeDomain(domain);
+  if (!norm || !norm.includes('.')) return [];
+  const parts = norm.split('.').filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i <= parts.length - 2; i++) {
+    out.push(parts.slice(i).join('.'));
+  }
+  return out;
+}
+
+export function parsePaginationQuery(query: Record<string, unknown>): {
+  limit: number;
+  offset: number;
+} {
+  const rawLimit = Number(query.limit);
+  const rawOffset = Number(query.offset);
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 100;
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+  return { limit, offset };
 }
 
 export function normalizePhone(input: string): string {
@@ -134,7 +175,22 @@ export const HrInviteSchema = z.object({
   displayName: z.string().trim().min(2).max(100),
 });
 
-export const OfferIssueSchema = z.object({
+export function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [yStr, mStr, dStr] = value.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const IsoCalendarDateSchema = z
+  .string()
+  .trim()
+  .refine(isValidIsoCalendarDate, 'Date must be a valid calendar date (YYYY-MM-DD).');
+
+export const OfferIssueBaseSchema = z.object({
   offerReference: z
     .string()
     .trim()
@@ -148,10 +204,15 @@ export const OfferIssueSchema = z.object({
   bonus: z.coerce.number().finite().nonnegative().max(100_000_000),
   ctc: z.coerce.number().finite().positive().max(200_000_000),
   currency: z.string().trim().min(3).max(6).default('USD'),
-  joiningDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
-  issuanceDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
-  expiryDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  joiningDate: IsoCalendarDateSchema,
+  issuanceDate: IsoCalendarDateSchema,
+  expiryDate: IsoCalendarDateSchema,
   revisionReason: z.string().trim().max(300).optional(),
+});
+
+export const OfferIssueSchema = OfferIssueBaseSchema.refine((d) => d.ctc >= d.baseSalary, {
+  message: 'Total CTC cannot be less than base salary.',
+  path: ['ctc'],
 });
 
 export function validateOfferDates(issuanceDate: string, expiryDate: string): string | null {
@@ -185,15 +246,27 @@ export const ModerationDecisionSchema = z.object({
 });
 
 /**
- * Redacts PII (emails, phones, long digit strings) before sending untrusted PDF text to Gemini.
+ * Redacts PII (emails, phones, national IDs, addresses, and labeled candidate names)
+ * before sending untrusted PDF text or signal summaries to Gemini.
  */
-export function redactPiiForAi(text: string): string {
-  return text
-    // Redact emails but keep domain context optionally? Safer to redact local-part
+export function redactPiiForAi(text: string, knownCandidateName?: string): string {
+  let out = text
+    // Redact emails (local-part masked, keep domain context for scam explanations)
     .replace(/\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, '[REDACTED_USER]@$2')
     // Redact phone-like numbers (8+ digits)
     .replace(/(?:\+?\d[\d\s\-().]{7,}\d)/g, '[REDACTED_PHONE]')
-    // Redact SSN / Aadhaar / PAN / bank-like sequences
+    // Redact SSN / Aadhaar / PAN / national ID sequences
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_ID]')
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, '[REDACTED_ID]')
     .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED_ID]')
-    .slice(0, 6000);
+    // Redact labeled candidate salutation / name / address fields
+    .replace(/\b(Dear|Candidate Name|Name|Address)\s*:\s*[^\n,;]{2,80}/gi, '$1: [REDACTED_PII]')
+    .replace(/\bDear\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})\s*,/g, 'Dear [REDACTED_CANDIDATE],');
+
+  if (knownCandidateName && knownCandidateName.trim().length >= 3) {
+    const escaped = knownCandidateName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '[REDACTED_CANDIDATE]');
+  }
+
+  return out.slice(0, 6000);
 }

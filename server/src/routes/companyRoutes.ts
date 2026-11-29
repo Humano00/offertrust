@@ -2,12 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
-import { computeRecordHmac, generateId } from '../security/crypto.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
+import { computeCompanyHmac, generateId } from '../security/crypto.js';
 import {
   CompanyRegistrationSchema,
   HrInviteSchema,
   isCorporateDomainValid,
   normalizeEmail,
+  parsePaginationQuery,
 } from '../security/validators.js';
 import { StoreConflictError, StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
@@ -29,7 +31,7 @@ export function createCompanyRoutes(
 ) {
   const router = Router();
 
-  router.post('/register', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.post('/register', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
       if (user.role === 'MODERATOR') {
@@ -78,9 +80,10 @@ export function createCompanyRoutes(
         status: 'PENDING' as const,
         adminUid: user.uid,
         adminEmail: user.email,
-        integrityHmac: computeRecordHmac(config.hmacSecret, {
+        integrityHmac: computeCompanyHmac(config.hmacSecret, {
           id: companyId,
           domain: domainCheck.normalizedDomain,
+          status: 'PENDING',
           adminUid: user.uid,
         }),
         createdAt: now,
@@ -121,7 +124,7 @@ export function createCompanyRoutes(
     }
   });
 
-  router.get('/my', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.get('/my', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
       if (!user.companyId) {
@@ -133,12 +136,13 @@ export function createCompanyRoutes(
         res.json({ company: null, hrMembers: [], auditLogs: [] });
         return;
       }
-      const hrMembers =
-        user.role === 'COMPANY_ADMIN' ? await store.listHrMembers(company.id) : [];
-      const auditLogs =
+      const [hrMembers, auditLogs] =
         user.role === 'COMPANY_ADMIN'
-          ? await store.listAuditLogs({ companyId: company.id, limit: 50 })
-          : [];
+          ? await Promise.all([
+              store.listHrMembers(company.id, parsePaginationQuery(req.query)),
+              store.listAuditLogs({ companyId: company.id, limit: 50 }),
+            ])
+          : [[], []];
 
       res.json({ company, hrMembers, auditLogs });
     } catch (err) {
@@ -148,6 +152,7 @@ export function createCompanyRoutes(
 
   router.post(
     '/hr',
+    noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
     async (req: AuthenticatedRequest, res, next) => {
@@ -187,9 +192,12 @@ export function createCompanyRoutes(
           });
           return;
         }
-        if (existingUser && existingUser.role === 'MODERATOR') {
+        if (
+          existingUser &&
+          (existingUser.role === 'MODERATOR' || existingUser.role === 'COMPANY_ADMIN')
+        ) {
           res.status(409).json({
-            error: 'Moderator accounts cannot be added as company HR.',
+            error: `${existingUser.role === 'MODERATOR' ? 'Moderator' : 'Company Admin'} accounts cannot be reassigned as company HR.`,
             code: 'ROLE_CONFLICT',
           });
           return;
@@ -246,6 +254,7 @@ export function createCompanyRoutes(
 
   router.patch(
     '/hr/:uid/status',
+    noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
     async (req: AuthenticatedRequest, res, next) => {
@@ -287,12 +296,14 @@ export function createCompanyRoutes(
 
   router.get(
     '/audit-logs',
+    noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
     async (req: AuthenticatedRequest, res, next) => {
       try {
         const company = req.activeCompany!;
-        const logs = await store.listAuditLogs({ companyId: company.id, limit: 100 });
+        const { limit, offset } = parsePaginationQuery(req.query);
+        const logs = await store.listAuditLogs({ companyId: company.id, limit, offset });
         res.json({ auditLogs: logs });
       } catch (err) {
         next(err);
@@ -325,6 +336,8 @@ export function createCompanyRoutes(
           metadata: {
             companyName: parsed.data.companyName,
             companyDomain: parsed.data.companyDomain.toLowerCase(),
+            hrContactEmail: parsed.data.hrContactEmail ? normalizeEmail(parsed.data.hrContactEmail) : null,
+            note: parsed.data.note || null,
           },
           createdAt: now,
         });

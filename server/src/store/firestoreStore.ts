@@ -1,4 +1,6 @@
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { getFirestore, type Firestore, type WriteBatch } from 'firebase-admin/firestore';
+import { config } from '../config.js';
+import { computeCompanyHmac, computeOfferHmac } from '../security/crypto.js';
 import type {
   AuditLogEntry,
   BlacklistEntry,
@@ -17,11 +19,12 @@ import type {
 import type {
   CreateOfferInput,
   DataStore,
+  ListPaginationOptions,
   ReviseOfferInput,
   RevokeOfferInput,
   StoredSalaryShare,
 } from './types.js';
-import { StoreConflictError, StoreNotFoundError } from './sqliteStore.js';
+import { StoreConflictError, StoreNotFoundError, resolveListPagination } from './sqliteStore.js';
 
 /**
  * Cloud Firestore implementation using Firebase Admin SDK only.
@@ -61,6 +64,72 @@ export class FirestoreDataStore implements DataStore {
     const normalized = { ...user, email: user.email.toLowerCase() };
     await this.db.collection('users').doc(user.uid).set(this.clean(normalized), { merge: true });
     return normalized;
+  }
+
+  async migrateUserUid(oldUid: string, newUid: string): Promise<UserProfile> {
+    if (oldUid === newUid) {
+      const existing = await this.getUserByUid(oldUid);
+      if (!existing) throw new StoreNotFoundError('User not found.');
+      return existing;
+    }
+
+    return this.db.runTransaction(async (tx) => {
+      const newUserRef = this.db.collection('users').doc(newUid);
+      const newUserSnap = await tx.get(newUserRef);
+      if (newUserSnap.exists) {
+        return newUserSnap.data() as UserProfile;
+      }
+
+      const oldUserRef = this.db.collection('users').doc(oldUid);
+      const oldUserSnap = await tx.get(oldUserRef);
+      if (!oldUserSnap.exists) {
+        throw new StoreNotFoundError('Pre-invited user not found.');
+      }
+
+      const oldUser = oldUserSnap.data() as UserProfile;
+      const migrated: UserProfile = { ...oldUser, uid: newUid };
+
+      const oldHrRef = oldUser.companyId
+        ? this.db.collection('companies').doc(oldUser.companyId).collection('hrMembers').doc(oldUid)
+        : null;
+      const [oldHrSnap, sharesSnap, reportsSnap, offersSnap] = await Promise.all([
+        oldHrRef ? tx.get(oldHrRef) : Promise.resolve(null),
+        tx.get(this.db.collection('salaryShares').where('ownerUid', '==', oldUid)),
+        tx.get(this.db.collection('fraudReports').where('reporterUid', '==', oldUid)),
+        tx.get(this.db.collection('offers').where('issuedByUid', '==', oldUid)),
+      ]);
+
+      tx.set(newUserRef, this.clean(migrated));
+      tx.delete(oldUserRef);
+
+      if (oldHrRef && oldHrSnap && oldHrSnap.exists && oldUser.companyId) {
+        const newHrRef = this.db
+          .collection('companies')
+          .doc(oldUser.companyId)
+          .collection('hrMembers')
+          .doc(newUid);
+        tx.set(newHrRef, this.clean({ ...(oldHrSnap.data() as HrMember), uid: newUid }));
+        tx.delete(oldHrRef);
+      }
+
+      for (const sDoc of sharesSnap.docs) {
+        tx.update(sDoc.ref, { ownerUid: newUid });
+      }
+      for (const rDoc of reportsSnap.docs) {
+        tx.update(rDoc.ref, { reporterUid: newUid });
+      }
+      for (const oDoc of offersSnap.docs) {
+        const offer = oDoc.data() as OfferRecord;
+        tx.update(oDoc.ref, {
+          issuedByUid: newUid,
+          versions: offer.versions.map((v) =>
+            v.issuedByUid === oldUid ? { ...v, issuedByUid: newUid } : v
+          ),
+        });
+      }
+
+      return migrated;
+    });
   }
 
   async updateUserRoleAndCompany(
@@ -108,19 +177,29 @@ export class FirestoreDataStore implements DataStore {
     const snap = await this.db
       .collection('companies')
       .where('domain', '==', domain.trim().toLowerCase())
-      .limit(1)
       .get();
-    return snap.empty ? null : (snap.docs[0].data() as Company);
+    if (snap.empty) return null;
+    const sorted = snap.docs
+      .map((d) => d.data() as Company)
+      .sort((a, b) => {
+        const aRank = a.status === 'REJECTED' ? 1 : 0;
+        const bRank = b.status === 'REJECTED' ? 1 : 0;
+        if (aRank !== bRank) return aRank - bRank;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+    return sorted[0] || null;
   }
 
-  async listCompanies(status?: CompanyStatus): Promise<Company[]> {
-    const q = status
+  async listCompanies(
+    status?: CompanyStatus,
+    pagination?: ListPaginationOptions
+  ): Promise<Company[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const base = status
       ? this.db.collection('companies').where('status', '==', status)
       : this.db.collection('companies');
-    const snap = await q.get();
-    return snap.docs
-      .map((d) => d.data() as Company)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const snap = await base.orderBy('createdAt', 'desc').offset(offset).limit(limit).get();
+    return snap.docs.map((d) => d.data() as Company);
   }
 
   async moderateCompany(
@@ -134,30 +213,61 @@ export class FirestoreDataStore implements DataStore {
       const ref = this.db.collection('companies').doc(companyId);
       const snap = await tx.get(ref);
       if (!snap.exists) throw new StoreNotFoundError('Company not found.');
+      const existing = snap.data() as Company;
+      if (existing.status === 'REJECTED' && status !== 'REJECTED') {
+        throw new StoreConflictError(
+          'Rejected company registrations are final; submit a fresh registration request.',
+          'COMPANY_REJECTED_FINAL'
+        );
+      }
+
+      const adminRef = this.db.collection('users').doc(existing.adminUid);
+      const adminSnap = status === 'REJECTED' ? await tx.get(adminRef) : null;
+
       const now = new Date().toISOString();
       const updated: Company = {
-        ...(snap.data() as Company),
+        ...existing,
         status,
         moderationReason: reason,
         moderatedBy: moderatorUid,
         moderatedAt: now,
+        integrityHmac: computeCompanyHmac(config.hmacSecret, {
+          id: existing.id,
+          domain: existing.domain,
+          status,
+          adminUid: existing.adminUid,
+        }),
         updatedAt: now,
       };
       tx.set(ref, this.clean(updated));
+      if (status === 'REJECTED') {
+        tx.delete(this.db.collection('companyDomainKeys').doc(existing.domain.toLowerCase()));
+        if (adminSnap && adminSnap.exists) {
+          const adminData = adminSnap.data() as UserProfile;
+          if (adminData.companyId === companyId) {
+            tx.update(adminRef, { role: 'CANDIDATE', companyId: null, hrStatus: null });
+          }
+        }
+      }
       tx.set(this.db.collection('auditLogs').doc(auditLog.id), this.clean(auditLog));
       return updated;
     });
   }
 
-  async listHrMembers(companyId: string): Promise<HrMember[]> {
+  async listHrMembers(
+    companyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<HrMember[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const snap = await this.db
       .collection('companies')
       .doc(companyId)
       .collection('hrMembers')
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
       .get();
-    return snap.docs
-      .map((d) => d.data() as HrMember)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return snap.docs.map((d) => d.data() as HrMember);
   }
 
   async getHrMember(companyId: string, uid: string): Promise<HrMember | null> {
@@ -242,7 +352,10 @@ export class FirestoreDataStore implements DataStore {
 
       tx.set(refLock, { offerId: offer.id, createdAt: offer.createdAt });
       tx.set(hashLock, { offerId: offer.id, version: 1, createdAt: offer.createdAt });
-      tx.set(this.db.collection('offers').doc(offer.id), this.clean(offer));
+      tx.set(
+        this.db.collection('offers').doc(offer.id),
+        this.clean({ ...offer, offerReferenceUpper: offer.offerReference.toUpperCase() })
+      );
       tx.set(this.db.collection('auditLogs').doc(auditLog.id), this.clean(auditLog));
     });
     return offer;
@@ -287,13 +400,28 @@ export class FirestoreDataStore implements DataStore {
         currentPdfSha256: v.pdfSha256,
         issuedByUid: v.issuedByUid,
         issuedByEmail: v.issuedByEmail,
-        integrityHmac: input.updatedOfferFields.integrityHmac,
+        integrityHmac:
+          input.updatedOfferFields.integrityHmac ||
+          computeOfferHmac(config.hmacSecret, {
+            id: existing.id,
+            companyId: existing.companyId,
+            offerReference: existing.offerReference,
+            candidateEmailNormalized: existing.candidateEmailNormalized,
+            currentVersion: v.version,
+            currentPdfSha256: v.pdfSha256,
+            status: 'ACTIVE',
+            issuanceDate: v.issuanceDate,
+            expiryDate: v.expiryDate,
+          }),
         versions: [...existing.versions, v],
         updatedAt: now,
       };
 
       tx.set(hashLock, { offerId: input.offerId, version: v.version, createdAt: v.createdAt });
-      tx.set(offerRef, this.clean(updated));
+      tx.set(
+        offerRef,
+        this.clean({ ...updated, offerReferenceUpper: existing.offerReference.toUpperCase() })
+      );
       tx.set(this.db.collection('auditLogs').doc(input.auditLog.id), this.clean(input.auditLog));
       return updated;
     });
@@ -324,9 +452,23 @@ export class FirestoreDataStore implements DataStore {
         status: 'REVOKED',
         revocationReason: input.reason,
         revokedAt: input.revokedAt,
+        integrityHmac: computeOfferHmac(config.hmacSecret, {
+          id: existing.id,
+          companyId: existing.companyId,
+          offerReference: existing.offerReference,
+          candidateEmailNormalized: existing.candidateEmailNormalized,
+          currentVersion: existing.currentVersion,
+          currentPdfSha256: existing.currentPdfSha256,
+          status: 'REVOKED',
+          issuanceDate: existing.issuanceDate,
+          expiryDate: existing.expiryDate,
+        }),
         updatedAt: input.revokedAt,
       };
-      tx.set(offerRef, this.clean(updated));
+      tx.set(
+        offerRef,
+        this.clean({ ...updated, offerReferenceUpper: existing.offerReference.toUpperCase() })
+      );
       for (const sDoc of sharesSnap.docs) {
         tx.update(sDoc.ref, { revoked: true, revokedAt: input.revokedAt });
       }
@@ -365,39 +507,78 @@ export class FirestoreDataStore implements DataStore {
     offerReference: string,
     companyDomain?: string
   ): Promise<OfferRecord | null> {
-    let q = this.db.collection('offers').where('offerReference', '==', offerReference.trim());
+    const trimmed = offerReference.trim();
+    const upper = trimmed.toUpperCase();
+    let q = this.db.collection('offers').where('offerReferenceUpper', '==', upper);
     if (companyDomain) {
       q = q.where('companyDomain', '==', companyDomain.trim().toLowerCase());
     }
-    const snap = await q.limit(1).get();
+    let snap = await q.limit(1).get();
+    if (snap.empty) {
+      let fallback = this.db.collection('offers').where('offerReference', '==', trimmed);
+      if (companyDomain) {
+        fallback = fallback.where('companyDomain', '==', companyDomain.trim().toLowerCase());
+      }
+      snap = await fallback.limit(1).get();
+    }
     return snap.empty ? null : (snap.docs[0].data() as OfferRecord);
   }
 
-  async listOffersByCompany(companyId: string): Promise<OfferRecord[]> {
-    const snap = await this.db.collection('offers').where('companyId', '==', companyId).get();
-    return snap.docs
-      .map((d) => d.data() as OfferRecord)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listOffersByCompany(
+    companyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<OfferRecord[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const snap = await this.db
+      .collection('offers')
+      .where('companyId', '==', companyId)
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as OfferRecord);
   }
 
-  async listOffersByCandidateEmail(emailNormalized: string): Promise<OfferRecord[]> {
+  async listOffersByCandidateEmail(
+    emailNormalized: string,
+    pagination?: ListPaginationOptions
+  ): Promise<OfferRecord[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const snap = await this.db
       .collection('offers')
       .where('candidateEmailNormalized', '==', emailNormalized.toLowerCase())
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
       .get();
-    return snap.docs
-      .map((d) => d.data() as OfferRecord)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return snap.docs.map((d) => d.data() as OfferRecord);
   }
 
-  async markOfferExpiredIfNeeded(offerId: string): Promise<OfferRecord | null> {
-    const offer = await this.getOfferById(offerId);
+  async markOfferExpiredIfNeeded(
+    offerId: string,
+    knownOffer?: OfferRecord
+  ): Promise<OfferRecord | null> {
+    const offer = knownOffer ?? (await this.getOfferById(offerId));
     if (!offer) return null;
     const today = new Date().toISOString().slice(0, 10);
     if (offer.status === 'ACTIVE' && offer.expiryDate < today) {
       const updatedAt = new Date().toISOString();
-      await this.db.collection('offers').doc(offerId).update({ status: 'EXPIRED', updatedAt });
-      return { ...offer, status: 'EXPIRED', updatedAt };
+      const integrityHmac = computeOfferHmac(config.hmacSecret, {
+        id: offer.id,
+        companyId: offer.companyId,
+        offerReference: offer.offerReference,
+        candidateEmailNormalized: offer.candidateEmailNormalized,
+        currentVersion: offer.currentVersion,
+        currentPdfSha256: offer.currentPdfSha256,
+        status: 'EXPIRED',
+        issuanceDate: offer.issuanceDate,
+        expiryDate: offer.expiryDate,
+      });
+      await this.db
+        .collection('offers')
+        .doc(offerId)
+        .update({ status: 'EXPIRED', integrityHmac, updatedAt });
+      return { ...offer, status: 'EXPIRED', integrityHmac, updatedAt };
     }
     return offer;
   }
@@ -427,18 +608,34 @@ export class FirestoreDataStore implements DataStore {
     return snap.empty ? null : (snap.docs[0].data() as StoredSalaryShare);
   }
 
-  async listSharesForOffer(offerId: string): Promise<StoredSalaryShare[]> {
-    const snap = await this.db.collection('salaryShares').where('offerId', '==', offerId).get();
-    return snap.docs
-      .map((d) => d.data() as StoredSalaryShare)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listSharesForOffer(
+    offerId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<StoredSalaryShare[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const snap = await this.db
+      .collection('salaryShares')
+      .where('offerId', '==', offerId)
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as StoredSalaryShare);
   }
 
-  async listSharesByOwner(ownerUid: string): Promise<StoredSalaryShare[]> {
-    const snap = await this.db.collection('salaryShares').where('ownerUid', '==', ownerUid).get();
-    return snap.docs
-      .map((d) => d.data() as StoredSalaryShare)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listSharesByOwner(
+    ownerUid: string,
+    pagination?: ListPaginationOptions
+  ): Promise<StoredSalaryShare[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const snap = await this.db
+      .collection('salaryShares')
+      .where('ownerUid', '==', ownerUid)
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as StoredSalaryShare);
   }
 
   async purgeExpiredShares(cutoffIso: string, auditLog: AuditLogEntry): Promise<number> {
@@ -461,26 +658,45 @@ export class FirestoreDataStore implements DataStore {
     auditLog: AuditLogEntry
   ): Promise<{ revokedShares: number }> {
     const now = new Date().toISOString();
-    const sharesSnap = await this.db
-      .collection('salaryShares')
-      .where('ownerUid', '==', uid)
-      .where('revoked', '==', false)
-      .get();
-    const reportsSnap = await this.db
-      .collection('fraudReports')
-      .where('reporterUid', '==', uid)
-      .get();
+    const [userSnap, sharesSnap, reportsSnap] = await Promise.all([
+      this.db.collection('users').doc(uid).get(),
+      this.db
+        .collection('salaryShares')
+        .where('ownerUid', '==', uid)
+        .where('revoked', '==', false)
+        .get(),
+      this.db.collection('fraudReports').where('reporterUid', '==', uid).get(),
+    ]);
 
-    const batch = this.db.batch();
+    const ops: ((batch: WriteBatch) => void)[] = [];
     for (const d of sharesSnap.docs) {
-      batch.update(d.ref, { revoked: true, revokedAt: now });
+      ops.push((b) => b.update(d.ref, { revoked: true, revokedAt: now }));
     }
     for (const d of reportsSnap.docs) {
-      batch.update(d.ref, { reporterEmail: '[DELETED_USER]' });
+      ops.push((b) => b.update(d.ref, { reporterEmail: '[DELETED_USER]' }));
     }
-    batch.delete(this.db.collection('users').doc(uid));
-    batch.set(this.db.collection('auditLogs').doc(auditLog.id), this.clean(auditLog));
-    await batch.commit();
+    if (userSnap.exists) {
+      const userData = userSnap.data() as UserProfile;
+      if (userData.companyId) {
+        const hrRef = this.db
+          .collection('companies')
+          .doc(userData.companyId)
+          .collection('hrMembers')
+          .doc(uid);
+        ops.push((b) => b.delete(hrRef));
+      }
+    }
+    ops.push((b) => b.delete(this.db.collection('users').doc(uid)));
+    ops.push((b) => b.set(this.db.collection('auditLogs').doc(auditLog.id), this.clean(auditLog)));
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = this.db.batch();
+      for (const apply of ops.slice(i, i + CHUNK_SIZE)) {
+        apply(batch);
+      }
+      await batch.commit();
+    }
     return { revokedShares: sharesSnap.size };
   }
 
@@ -528,24 +744,46 @@ export class FirestoreDataStore implements DataStore {
     return snap.exists ? (snap.data() as FraudReport) : null;
   }
 
-  async listFraudReports(status?: FraudReportStatus): Promise<FraudReport[]> {
-    const q = status
+  async listFraudReports(
+    status?: FraudReportStatus,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const base = status
       ? this.db.collection('fraudReports').where('status', '==', status)
       : this.db.collection('fraudReports');
-    const snap = await q.get();
-    return snap.docs
-      .map((d) => d.data() as FraudReport)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const snap = await base.orderBy('createdAt', 'desc').offset(offset).limit(limit).get();
+    return snap.docs.map((d) => d.data() as FraudReport);
   }
 
-  async listFraudReportsByReporter(reporterUid: string): Promise<FraudReport[]> {
+  async listFraudReportsByReporter(
+    reporterUid: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     const snap = await this.db
       .collection('fraudReports')
       .where('reporterUid', '==', reporterUid)
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
       .get();
-    return snap.docs
-      .map((d) => d.data() as FraudReport)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return snap.docs.map((d) => d.data() as FraudReport);
+  }
+
+  async listFraudReportsByCompany(
+    verifiedCompanyId: string,
+    pagination?: ListPaginationOptions
+  ): Promise<FraudReport[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const snap = await this.db
+      .collection('fraudReports')
+      .where('verifiedCompanyId', '==', verifiedCompanyId)
+      .orderBy('createdAt', 'desc')
+      .offset(offset)
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as FraudReport);
   }
 
   async moderateFraudReport(params: {
@@ -560,6 +798,16 @@ export class FirestoreDataStore implements DataStore {
       const ref = this.db.collection('fraudReports').doc(params.reportId);
       const snap = await tx.get(ref);
       if (!snap.exists) throw new StoreNotFoundError('Fraud report not found.');
+
+      const linkedBlacklistSnap =
+        params.status === 'REJECTED'
+          ? await tx.get(
+              this.db
+                .collection('blacklistEntries')
+                .where('sourceReportId', '==', params.reportId)
+            )
+          : null;
+
       const now = new Date().toISOString();
       const updated: FraudReport = {
         ...(snap.data() as FraudReport),
@@ -574,6 +822,10 @@ export class FirestoreDataStore implements DataStore {
         const b = params.blacklistEntry;
         const bKey = `${b.indicatorType}__${b.normalizedValue}`;
         tx.set(this.db.collection('blacklistEntries').doc(bKey), this.clean(b));
+      } else if (params.status === 'REJECTED' && linkedBlacklistSnap) {
+        for (const doc of linkedBlacklistSnap.docs) {
+          tx.update(doc.ref, { active: false });
+        }
       }
       tx.set(this.db.collection('auditLogs').doc(params.auditLog.id), this.clean(params.auditLog));
       return updated;
@@ -603,29 +855,39 @@ export class FirestoreDataStore implements DataStore {
     });
   }
 
-  async listActiveBlacklist(type?: FraudIndicatorType): Promise<BlacklistEntry[]> {
+  async listActiveBlacklist(
+    type?: FraudIndicatorType,
+    pagination?: ListPaginationOptions
+  ): Promise<BlacklistEntry[]> {
+    const { limit, offset } = resolveListPagination(pagination);
     let q = this.db.collection('blacklistEntries').where('active', '==', true);
     if (type) q = q.where('indicatorType', '==', type);
-    const snap = await q.get();
-    return snap.docs
-      .map((d) => d.data() as BlacklistEntry)
-      .sort((a, b) => b.approvedAt.localeCompare(a.approvedAt));
+    const snap = await q.orderBy('approvedAt', 'desc').offset(offset).limit(limit).get();
+    return snap.docs.map((d) => d.data() as BlacklistEntry);
   }
 
-  async listAllBlacklistEntries(): Promise<BlacklistEntry[]> {
-    const snap = await this.db.collection('blacklistEntries').get();
-    return snap.docs
-      .map((d) => d.data() as BlacklistEntry)
-      .sort((a, b) => b.approvedAt.localeCompare(a.approvedAt));
+  async listAllBlacklistEntries(pagination?: ListPaginationOptions): Promise<BlacklistEntry[]> {
+    const { limit, offset } = resolveListPagination(pagination);
+    const snap = await this.db
+      .collection('blacklistEntries')
+      .orderBy('approvedAt', 'desc')
+      .offset(offset)
+      .limit(limit)
+      .get();
+    return snap.docs.map((d) => d.data() as BlacklistEntry);
   }
 
   async findBlacklistMatches(
     indicators: { type: FraudIndicatorType; normalizedValue: string }[]
   ): Promise<BlacklistEntry[]> {
+    if (indicators.length === 0) return [];
+    const docIds = Array.from(
+      new Set(indicators.map((ind) => `${ind.type}__${ind.normalizedValue}`))
+    );
+    const refs = docIds.map((docId) => this.db.collection('blacklistEntries').doc(docId));
+    const snaps = await this.db.getAll(...refs);
     const out: BlacklistEntry[] = [];
-    for (const ind of indicators) {
-      const docId = `${ind.type}__${ind.normalizedValue}`;
-      const snap = await this.db.collection('blacklistEntries').doc(docId).get();
+    for (const snap of snaps) {
       if (snap.exists) {
         const entry = snap.data() as BlacklistEntry;
         if (entry.active) out.push(entry);
@@ -657,17 +919,34 @@ export class FirestoreDataStore implements DataStore {
     await this.db.collection('auditLogs').doc(entry.id).set(this.clean(entry));
   }
 
-  async listAuditLogs(filter?: { companyId?: string; limit?: number }): Promise<AuditLogEntry[]> {
-    const limit = Math.min(filter?.limit ?? 100, 500);
-    let q = this.db.collection('auditLogs').orderBy('createdAt', 'desc').limit(limit);
+  async listAuditLogs(filter?: {
+    companyId?: string;
+    action?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AuditLogEntry[]> {
+    const { limit, offset } = resolveListPagination(filter, 500);
+    let q = this.db.collection('auditLogs').orderBy('createdAt', 'desc').offset(offset).limit(limit);
     if (filter?.companyId) {
       q = this.db
         .collection('auditLogs')
         .where('companyId', '==', filter.companyId)
         .orderBy('createdAt', 'desc')
+        .offset(offset)
+        .limit(limit);
+    } else if (filter?.action) {
+      q = this.db
+        .collection('auditLogs')
+        .where('action', '==', filter.action)
+        .orderBy('createdAt', 'desc')
+        .offset(offset)
         .limit(limit);
     }
     const snap = await q.get();
-    return snap.docs.map((d) => d.data() as AuditLogEntry);
+    let entries = snap.docs.map((d) => d.data() as AuditLogEntry);
+    if (filter?.companyId && filter?.action) {
+      entries = entries.filter((e) => e.action === filter.action);
+    }
+    return entries;
   }
 }

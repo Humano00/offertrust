@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { CompanyStatus, FraudReportStatus } from '../../../shared/types.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import { generateId } from '../security/crypto.js';
-import { ModerationDecisionSchema } from '../security/validators.js';
+import { ModerationDecisionSchema, parsePaginationQuery } from '../security/validators.js';
 import { StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
 
@@ -23,14 +24,14 @@ export function createModeratorRoutes(
 ) {
   const router = Router();
 
-  router.use(authMiddleware.requireAuth, authMiddleware.requireRole('MODERATOR'));
+  router.use(noStoreMiddleware, authMiddleware.requireAuth, authMiddleware.requireRole('MODERATOR'));
 
   router.get('/companies', async (req, res, next) => {
     try {
       const status = typeof req.query.status === 'string'
         ? (req.query.status.toUpperCase() as CompanyStatus)
         : undefined;
-      const companies = await store.listCompanies(status);
+      const companies = await store.listCompanies(status, parsePaginationQuery(req.query));
       res.json({ companies });
     } catch (err) {
       next(err);
@@ -82,7 +83,7 @@ export function createModeratorRoutes(
       const status = typeof req.query.status === 'string'
         ? (req.query.status.toUpperCase() as FraudReportStatus)
         : undefined;
-      const reports = await store.listFraudReports(status);
+      const reports = await store.listFraudReports(status, parsePaginationQuery(req.query));
       res.json({ reports });
     } catch (err) {
       next(err);
@@ -191,19 +192,23 @@ export function createModeratorRoutes(
     }
   });
 
-  router.get('/blacklist', async (_req, res, next) => {
+  router.get('/blacklist', async (req, res, next) => {
     try {
-      const entries = await store.listAllBlacklistEntries();
+      const entries = await store.listAllBlacklistEntries(parsePaginationQuery(req.query));
       res.json({ entries });
     } catch (err) {
       next(err);
     }
   });
 
-  router.get('/cold-start-requests', async (_req, res, next) => {
+  router.get('/cold-start-requests', async (req, res, next) => {
     try {
-      const logs = await store.listAuditLogs({ limit: 200 });
-      const requests = logs.filter((l) => l.action === 'COLD_START_ISSUER_INVITE_REQUESTED');
+      const { limit, offset } = parsePaginationQuery(req.query);
+      const requests = await store.listAuditLogs({
+        action: 'COLD_START_ISSUER_INVITE_REQUESTED',
+        limit: req.query.limit !== undefined ? limit : 200,
+        offset,
+      });
       res.json({ requests });
     } catch (err) {
       next(err);
@@ -232,8 +237,8 @@ export function createModeratorRoutes(
 
   router.get('/audit-logs', async (req, res, next) => {
     try {
-      const limit = Number(req.query.limit || 100);
-      const logs = await store.listAuditLogs({ limit });
+      const { limit, offset } = parsePaginationQuery(req.query);
+      const logs = await store.listAuditLogs({ limit, offset });
       res.json({ auditLogs: logs });
     } catch (err) {
       next(err);

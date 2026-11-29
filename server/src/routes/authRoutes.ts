@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import type { AuthVerifier } from '../auth/authProvider.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import type { DataStore } from '../store/types.js';
 import { generateId } from '../security/crypto.js';
 
@@ -26,7 +27,7 @@ export function createAuthRoutes(
     });
   });
 
-  router.get('/me', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.get('/me', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res) => {
     const user = req.user!;
     const company = user.companyId ? await store.getCompanyById(user.companyId) : null;
     res.json({
@@ -39,16 +40,15 @@ export function createAuthRoutes(
   /**
    * Privacy data export: returns authenticated user's profile, offers, shares (without token hashes), and reports.
    */
-  router.get('/export', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.get('/export', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
       const [offers, shares, fraudReports] = await Promise.all([
-        store.listOffersByCandidateEmail(user.email.toLowerCase()),
-        store.listSharesByOwner(user.uid),
-        store.listFraudReportsByReporter(user.uid),
+        store.listOffersByCandidateEmail(user.email.toLowerCase(), { limit: 200 }),
+        store.listSharesByOwner(user.uid, { limit: 200 }),
+        store.listFraudReportsByReporter(user.uid, { limit: 200 }),
       ]);
 
-      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Disposition', 'attachment; filename="offertrust-my-data.json"');
       res.json({
         exportedAt: new Date().toISOString(),
@@ -76,7 +76,7 @@ export function createAuthRoutes(
    * Self-service account deletion & anonymization workflow.
    * Immediately revokes all active salary shares owned by the user.
    */
-  router.delete('/me', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  router.delete('/me', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
       if (user.role === 'COMPANY_ADMIN' || user.role === 'MODERATOR') {
@@ -96,8 +96,13 @@ export function createAuthRoutes(
         action: 'USER_ACCOUNT_DELETED',
         targetType: 'AUTH',
         targetId: user.uid,
+        companyId: user.companyId ?? undefined,
         createdAt: new Date().toISOString(),
       });
+
+      if (verifier.deleteUser) {
+        await verifier.deleteUser(user.uid);
+      }
 
       res.json({
         deleted: true,
@@ -113,7 +118,7 @@ export function createAuthRoutes(
    * Local demo sign-in endpoint. Disabled in Firebase production mode.
    * Role & companyId are NEVER accepted from the request; they are always resolved server-side.
    */
-  router.post('/demo-login', async (req, res, next) => {
+  router.post('/demo-login', noStoreMiddleware, async (req, res, next) => {
     try {
       if (config.mode !== 'local-demo' || !verifier.issueDemoToken) {
         res.status(403).json({
@@ -145,6 +150,9 @@ export function createAuthRoutes(
           isDemo: true,
           createdAt: new Date().toISOString(),
         });
+      } else if (config.moderatorAllowlist.has(email) && user.role !== 'MODERATOR') {
+        await store.updateUserRoleAndCompany(user.uid, 'MODERATOR', null, null);
+        user = { ...user, role: 'MODERATOR', companyId: null, hrStatus: null };
       }
 
       const token = verifier.issueDemoToken({
