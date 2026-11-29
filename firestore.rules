@@ -1,0 +1,12 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // OfferTrust enforces all reads and writes through the authenticated
+    // Express backend using the Firebase Admin SDK.
+    // Direct client-side access to Firestore collections is denied to prevent
+    // role spoofing, IDOR/BOLA, offer enumeration, or tampering with audit logs.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
