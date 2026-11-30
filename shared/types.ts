@@ -254,3 +254,42 @@ export interface AuditLogEntry {
   metadata?: Record<string, string | number | boolean | null>;
   createdAt: string;
 }
+
+export interface SalaryShareSummary {
+  id: string;
+  offerId: string;
+  offerVersion: number;
+  recipientEmail: string;
+  allowedFields: ShareableField[];
+  expiresAt: string;
+  revoked: boolean;
+  revokedAt?: string;
+  accessCount: number;
+  lastAccessedAt?: string;
+  demoRecipientOtp?: string;
+  createdAt: string;
+}
+
+export interface CompanyFraudReportSummary {
+  id: string;
+  indicatorType: FraudIndicatorType;
+  normalizedValue: string;
+  status: FraudReportStatus;
+  description: string;
+  moderationReason?: string;
+  companyAppealNote?: string;
+  createdAt: string;
+}
+
+export type PublicBlacklistEntry = Omit<BlacklistEntry, 'sourceReportId' | 'approvedByUid'>;
+
+export interface DemoInfoResponse {
+  isDemo: boolean;
+  notice: string;
+  demoAccounts: { role: string; email: string; label: string }[];
+  demoOfferReference: string;
+  demoCompanyDomain: string;
+  demoShareToken: string;
+  demoShareRecipientEmail: string;
+  demoShareOtp: string;
+}

@@ -5,7 +5,7 @@ import { inject as request } from './httpInject.js';
 import { createApp } from '../src/app.js';
 import { SqliteDataStore } from '../src/store/sqliteStore.js';
 import { LocalDemoAuthVerifier } from '../src/auth/authProvider.js';
-import { generateSampleOfferPdf } from '../src/security/pdf.js';
+import { generateSampleOfferPdf } from '../src/services/samplePdf.js';
 import type { AiAnalyzer } from '../src/services/riskDetection.js';
 
 const TEST_SECRET = 'test-hmac-secret-32-bytes-minimum-123456';
@@ -1446,4 +1446,152 @@ test('29. DB optimizations: pagination, scoped fraud company query, batched blac
 
   const persistedExpired = await store.getOfferById(sampleOffer.id);
   assert.equal(persistedExpired?.status, 'EXPIRED');
+});
+
+test('30. Unknown /api/* 404 JSON, frame-ancestors CSP, async error handler, and integrity checks in standing & shares', async () => {
+  const { verifyCompanyHmac, verifyOfferHmac } = await import('../src/security/crypto.js');
+  const { config } = await import('../src/config.js');
+  const { app, store, loginAs } = await createTestContext();
+
+  // Default CSP frame-ancestors includes Google AI Studio origins and omits X-Frame-Options
+  const healthRes = await request(app).get('/api/health').expect(200);
+  const csp = healthRes.headers['content-security-policy'] || '';
+  assert.ok(csp.includes('https://aistudio.google.com'));
+  assert.ok(csp.includes('https://*.ai.studio'));
+  assert.equal(healthRes.headers['x-frame-options'], undefined);
+
+  // Unknown /api/* routes return JSON 404
+  const unknownGet = await request(app).get('/api/does-not-exist').expect(404);
+  assert.equal(unknownGet.body.code, 'NOT_FOUND');
+  const unknownPost = await request(app).post('/api/does-not-exist/sub').send({}).expect(404);
+  assert.equal(unknownPost.body.code, 'NOT_FOUND');
+
+  // AsyncHandler forwards rejected promises from GET /api/auth/me to central 500 JSON handler
+  const candToken = await loginAs('candidate@offertrust.demo');
+  const dbHandle = (
+    store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }
+  ).db;
+  // Trigger unhandled error via wrapped getOfferById on GET /api/offers/:offerId
+  const origGetOfferById = store.getOfferById.bind(store);
+  store.getOfferById = async () => {
+    throw new Error('Simulated async DB failure');
+  };
+  try {
+    const errRes = await request(app)
+      .get('/api/offers/demo_offer_verified_1')
+      .set('Authorization', `Bearer ${candToken}`)
+      .expect(500);
+    assert.equal(errRes.body.code, 'INTERNAL_ERROR');
+  } finally {
+    store.getOfferById = origGetOfferById;
+  }
+
+  // verifyCompanyHmac & verifyOfferHmac helpers + standing enforcement across verify, shares, and requireActiveIssuer
+  const company = await store.getCompanyById('demo_company_northstar');
+  const offer = await store.getOfferById('demo_offer_verified_1');
+  assert.ok(company && offer);
+  assert.equal(verifyCompanyHmac(config.hmacSecret, company), true);
+  assert.equal(verifyCompanyHmac(config.hmacSecret, { ...company, status: 'SUSPENDED' }), false);
+  assert.equal(verifyOfferHmac(config.hmacSecret, offer), true);
+  assert.equal(verifyOfferHmac(config.hmacSecret, { ...offer, currentPdfSha256: '0'.repeat(64) }), false);
+
+  const prevHmacEnv = process.env.APP_HMAC_SECRET;
+  process.env.APP_HMAC_SECRET = 'enabled-for-integrity-standing-test-secret';
+  try {
+    // Create valid share while HMAC is intact
+    const shareRes = await request(app)
+      .post('/api/shares')
+      .set('Authorization', `Bearer ${candToken}`)
+      .send({
+        offerId: offer.id,
+        recipientEmail: 'mentor@trusted.example',
+        allowedFields: ['role'],
+        expiresInDays: 5,
+      })
+      .expect(201);
+
+    // Tamper offer integrity_hmac directly in SQLite -> share viewing, creation & verification fail cleanly
+    const origOfferHmac = offer.integrityHmac!;
+    dbHandle.prepare('UPDATE offers SET integrity_hmac = ? WHERE id = ?').run('bad_hmac', offer.id);
+
+    const viewTamperedOffer = await request(app)
+      .post(`/api/shares/view/${shareRes.body.shareToken}`)
+      .send({ recipientEmail: 'mentor@trusted.example', demoOtp: shareRes.body.demoRecipientOtp })
+      .expect(410);
+    assert.equal(viewTamperedOffer.body.code, 'INTEGRITY_ERROR');
+
+    const createTamperedOffer = await request(app)
+      .post('/api/shares')
+      .set('Authorization', `Bearer ${candToken}`)
+      .send({
+        offerId: offer.id,
+        recipientEmail: 'mentor2@trusted.example',
+        allowedFields: ['role'],
+        expiresInDays: 5,
+      })
+      .expect(409);
+    assert.equal(createTamperedOffer.body.code, 'INTEGRITY_ERROR');
+
+    const origPdf = await request(app).get('/api/demo/sample-pdf/original').expect(200);
+    const verifyTamperedOffer = await request(app)
+      .post('/api/offers/verify')
+      .attach('pdf', origPdf.body, 'orig.pdf')
+      .expect(200);
+    assert.equal(verifyTamperedOffer.body.verdict, 'ISSUER_SUSPENDED');
+
+    // Restore offer HMAC, tamper company HMAC -> requireActiveIssuer and share viewing reject with INTEGRITY_ERROR
+    dbHandle.prepare('UPDATE offers SET integrity_hmac = ? WHERE id = ?').run(origOfferHmac, offer.id);
+    dbHandle
+      .prepare('UPDATE companies SET integrity_hmac = ? WHERE id = ?')
+      .run('bad_company_hmac', company.id);
+
+    const viewTamperedCo = await request(app)
+      .post(`/api/shares/view/${shareRes.body.shareToken}`)
+      .send({ recipientEmail: 'mentor@trusted.example', demoOtp: shareRes.body.demoRecipientOtp })
+      .expect(410);
+    assert.equal(viewTamperedCo.body.code, 'INTEGRITY_ERROR');
+
+    const hrToken = await loginAs('hr@northstar-demo.example');
+    const revokeTamperedCo = await request(app)
+      .post(`/api/offers/${offer.id}/revoke`)
+      .set('Authorization', `Bearer ${hrToken}`)
+      .send({ reason: 'Testing tampered company standing guard' })
+      .expect(403);
+    assert.equal(revokeTamperedCo.body.code, 'INTEGRITY_ERROR');
+  } finally {
+    if (prevHmacEnv === undefined) delete process.env.APP_HMAC_SECRET;
+    else process.env.APP_HMAC_SECRET = prevHmacEnv;
+  }
+});
+
+test('31. DOMAIN fraud reports for public email providers and subdomains are rejected with PUBLIC_PROVIDER_DOMAIN', async () => {
+  const { app, loginAs } = await createTestContext();
+  const candToken = await loginAs('candidate@offertrust.demo');
+
+  for (const domainInput of ['gmail.com', 'mail.gmail.com', 'https://sub.yahoo.co.in/jobs']) {
+    const res = await request(app)
+      .post('/api/fraud/reports')
+      .set('Authorization', `Bearer ${candToken}`)
+      .send({
+        indicatorType: 'DOMAIN',
+        rawValue: domainInput,
+        description: 'Attempting to report a public email provider domain instead of individual address.',
+        evidenceSummary: 'Sample screenshot showing recruiter used free webmail.',
+      })
+      .expect(400);
+    assert.equal(res.body.code, 'PUBLIC_PROVIDER_DOMAIN');
+  }
+
+  // Individual scammer EMAIL on a public provider remains reportable
+  const okEmailReport = await request(app)
+    .post('/api/fraud/reports')
+    .set('Authorization', `Bearer ${candToken}`)
+    .send({
+      indicatorType: 'EMAIL',
+      rawValue: 'fake-hr-desk@gmail.com',
+      description: 'Individual gmail account asking candidates for $300 training fee.',
+      evidenceSummary: 'Offer attachment + email header demanding deposit.',
+    })
+    .expect(201);
+  assert.equal(okEmailReport.body.report.normalizedValue, 'fake-hr-desk@gmail.com');
 });

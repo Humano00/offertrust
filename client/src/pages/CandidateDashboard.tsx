@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Download, FileCheck2, Lock, PlusCircle, Share2, ShieldAlert, Trash2 } from 'lucide-react';
+import { Download, FileCheck2, PlusCircle, Share2, ShieldAlert, Trash2 } from 'lucide-react';
 import type { FraudReport, OfferRecord } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -15,7 +17,7 @@ import {
 } from '../components/MotionPrimitives';
 
 export function CandidateDashboard() {
-  const { user, mode, loading: authLoading, demoSignIn, openAuthModal, signOut } = useAuth();
+  const { user, loading: authLoading, signOut } = useAuth();
   const navigate = useNavigate();
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [reports, setReports] = useState<FraudReport[]>([]);
@@ -48,32 +50,13 @@ export function CandidateDashboard() {
 
   if (!user) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600/12 text-blue-600 dark:text-blue-400">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-950 dark:text-white">Candidate Vault</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Sign in with your verified email to view offers, manage private salary shares, and track reports.
-          </p>
-          {mode === 'local-demo' ? (
-            <SpringButton
-              onClick={() => demoSignIn('candidate@offertrust.demo')}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In as Demo Candidate
-            </SpringButton>
-          ) : (
-            <SpringButton
-              onClick={openAuthModal}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In
-            </SpringButton>
-          )}
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="Candidate Vault"
+        description="Sign in with your verified email to view offers, manage private salary shares, and track reports."
+        accent="blue"
+        demoEmail="candidate@offertrust.demo"
+        demoLabel="Sign In as Demo Candidate"
+      />
     );
   }
 
@@ -137,11 +120,7 @@ export function CandidateDashboard() {
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 text-xs font-medium text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
 
       {/* Offers */}
       <SpringCard className="p-6 space-y-4">
@@ -320,11 +299,7 @@ export function CandidateDashboard() {
           </div>
         </div>
 
-        {privacyNotice && (
-          <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-300">
-            {privacyNotice}
-          </div>
-        )}
+        {privacyNotice && <Alert variant="success">{privacyNotice}</Alert>}
 
         {confirmDelete && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">

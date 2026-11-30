@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { AlertCircle, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import type { SharedOfferPublicView } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
 import { DemoBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -85,19 +86,14 @@ export function RecipientSharedViewPage() {
         </p>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 flex items-start gap-2.5 text-xs font-medium text-rose-700 dark:text-rose-300">
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
 
       {!sharedView && meta && !meta.revoked && (
         <SpringCard className="p-6">
           <form onSubmit={handleUnlock} className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-bold text-slate-950 dark:text-white">
-                <Lock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                <Lock className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                 Recipient Verification
               </div>
               {mode === 'local-demo' && <DemoBadge label="DEMO VERIFICATION" />}
@@ -112,10 +108,14 @@ export function RecipientSharedViewPage() {
               <>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    <label
+                      htmlFor="share-view-recipient-email"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
                       Recipient Email
                     </label>
                     <input
+                      id="share-view-recipient-email"
                       type="email"
                       required
                       placeholder="mentor@peer-review.example"
@@ -125,10 +125,14 @@ export function RecipientSharedViewPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    <label
+                      htmlFor="share-view-demo-otp"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
                       DEMO Code
                     </label>
                     <input
+                      id="share-view-demo-otp"
                       type="text"
                       required
                       placeholder="6-digit code"

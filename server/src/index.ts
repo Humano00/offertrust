@@ -3,9 +3,9 @@ import { createApp } from './app.js';
 
 async function main() {
   const { app } = await createApp();
-  const server = app.listen(config.port, () => {
+  const server = app.listen(config.port, '0.0.0.0', () => {
     console.log(
-      `[OfferTrust] Server listening on http://localhost:${config.port} (mode=${config.mode}, env=${config.nodeEnv}, gemini=${config.geminiApiKey ? 'configured' : 'unconfigured'})`
+      `[OfferTrust] Server listening on http://0.0.0.0:${config.port} (mode=${config.mode}, env=${config.nodeEnv}, gemini=${config.geminiApiKey ? 'configured' : 'unconfigured'})`
     );
   });
 

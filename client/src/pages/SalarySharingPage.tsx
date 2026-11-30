@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { ArrowLeft, Copy, EyeOff, Lock, Share2, Trash2 } from 'lucide-react';
-import type { OfferRecord, ShareableField } from '../../../shared/types';
+import type { OfferRecord, SalaryShareSummary, ShareableField } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -26,21 +28,9 @@ const FIELD_OPTIONS: { key: ShareableField; label: string; hint: string }[] = [
 
 export function SalarySharingPage() {
   const { offerId } = useParams<{ offerId: string }>();
-  const { user, mode, loading: authLoading, openAuthModal } = useAuth();
+  const { user, mode, loading: authLoading } = useAuth();
   const [offer, setOffer] = useState<OfferRecord | null>(null);
-  const [shares, setShares] = useState<
-    {
-      id: string;
-      offerVersion: number;
-      recipientEmail: string;
-      allowedFields: ShareableField[];
-      expiresAt: string;
-      revoked: boolean;
-      accessCount: number;
-      demoRecipientOtp?: string;
-      createdAt: string;
-    }[]
-  >([]);
+  const [shares, setShares] = useState<SalaryShareSummary[]>([]);
   const [selectedFields, setSelectedFields] = useState<ShareableField[]>(['role', 'baseSalary']);
   const [recipientEmail, setRecipientEmail] = useState('');
   const [expiresInDays, setExpiresInDays] = useState(7);
@@ -125,17 +115,11 @@ export function SalarySharingPage() {
 
   if (!user) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4 text-sm text-slate-500 dark:text-slate-400">
-          <p>Sign in as the candidate owner to manage private salary shares.</p>
-          <SpringButton
-            onClick={openAuthModal}
-            className="rounded-full bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
-          >
-            Sign In
-          </SpringButton>
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="Private Salary Sharing"
+        description="Sign in as the candidate owner to manage private salary shares."
+        accent="blue"
+      />
     );
   }
 
@@ -160,11 +144,7 @@ export function SalarySharingPage() {
         )}
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
 
       {newShareResult && (
         <motion.div
@@ -188,7 +168,7 @@ export function SalarySharingPage() {
               onClick={() => navigator.clipboard?.writeText(newShareResult.url)}
               className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
             >
-              <Copy className="h-3 w-3" />
+              <Copy className="h-3 w-3" aria-hidden="true" />
               Copy
             </SpringButton>
           </div>
@@ -220,9 +200,11 @@ export function SalarySharingPage() {
           <div className="grid gap-2.5 sm:grid-cols-2">
             {FIELD_OPTIONS.map((opt) => {
               const active = selectedFields.includes(opt.key);
+              const fieldId = `share-field-${opt.key}`;
               return (
                 <motion.label
                   key={opt.key}
+                  htmlFor={fieldId}
                   whileTap={{ scale: 0.985 }}
                   transition={SPRING_SNAPPY}
                   className={`flex items-start gap-3 rounded-xl border p-3.5 cursor-pointer transition-colors ${
@@ -232,6 +214,7 @@ export function SalarySharingPage() {
                   }`}
                 >
                   <input
+                    id={fieldId}
                     type="checkbox"
                     checked={active}
                     onChange={() => toggleField(opt.key)}
@@ -249,7 +232,7 @@ export function SalarySharingPage() {
           </div>
 
           <div className="ot-subcard p-3.5 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
-            <EyeOff className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
+            <EyeOff className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               Unchecked fields are excluded from the API payload.{' '}
               {!selectedFields.includes('company') &&
@@ -259,10 +242,14 @@ export function SalarySharingPage() {
 
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label
+                htmlFor="share-recipient-email"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+              >
                 Authorized Recipient Email
               </label>
               <input
+                id="share-recipient-email"
                 type="email"
                 required
                 placeholder="mentor@peer.example"
@@ -272,10 +259,14 @@ export function SalarySharingPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label
+                htmlFor="share-expiry-days"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+              >
                 Expiry (Days)
               </label>
               <input
+                id="share-expiry-days"
                 type="number"
                 min={1}
                 max={90}

@@ -1,26 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, Lock, ShieldCheck, UserPlus } from 'lucide-react';
-import type { AuditLogEntry, Company, HrMember } from '../../../shared/types';
+import { Building2, ShieldCheck, UserPlus } from 'lucide-react';
+import type {
+  AuditLogEntry,
+  Company,
+  CompanyFraudReportSummary,
+  HrMember,
+} from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import { PageTransition, SkeletonBlock, SpringButton, SpringCard } from '../components/MotionPrimitives';
 
 export function CompanyAdminDashboard() {
-  const { user, mode, loading: authLoading, demoSignIn, openAuthModal, refreshAuth } = useAuth();
+  const { user, loading: authLoading, refreshAuth } = useAuth();
   const [company, setCompany] = useState<Company | null>(null);
   const [hrMembers, setHrMembers] = useState<HrMember[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [companyReports, setCompanyReports] = useState<
-    {
-      id: string;
-      indicatorType: string;
-      normalizedValue: string;
-      status: string;
-      description: string;
-      companyAppealNote?: string;
-    }[]
-  >([]);
+  const [companyReports, setCompanyReports] = useState<CompanyFraudReportSummary[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -120,34 +118,13 @@ export function CompanyAdminDashboard() {
 
   if (!user) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-950 dark:text-white">
-            Company Admin Portal
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Register your company domain for moderator approval, authorize HR issuers, and inspect audit logs.
-          </p>
-          {mode === 'local-demo' ? (
-            <SpringButton
-              onClick={() => demoSignIn('admin@northstar-demo.example')}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In as Demo Admin
-            </SpringButton>
-          ) : (
-            <SpringButton
-              onClick={openAuthModal}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In
-            </SpringButton>
-          )}
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="Company Admin Portal"
+        description="Register your company domain for moderator approval, authorize HR issuers, and inspect audit logs."
+        accent="violet"
+        demoEmail="admin@northstar-demo.example"
+        demoLabel="Sign In as Demo Admin"
+      />
     );
   }
 
@@ -162,22 +139,14 @@ export function CompanyAdminDashboard() {
         </p>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 text-xs font-medium text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
-      {success && (
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 p-4 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-          {success}
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
+      {success && <Alert variant="success">{success}</Alert>}
 
       {!company ? (
         <SpringCard className="max-w-2xl p-6 sm:p-7">
           <form onSubmit={handleRegisterCompany} className="space-y-4">
             <div className="flex items-center gap-2">
-              <Building2 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+              <Building2 className="h-5 w-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
               <h2 className="text-base font-bold text-slate-950 dark:text-white">
                 Request Company Verification
               </h2>
@@ -188,10 +157,11 @@ export function CompanyAdminDashboard() {
 
             <div className="grid gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="company-reg-name" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Legal Name
                 </label>
                 <input
+                  id="company-reg-name"
                   required
                   placeholder="Acme Fintech Inc"
                   value={regName}
@@ -200,10 +170,11 @@ export function CompanyAdminDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="company-reg-domain" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Corporate Domain
                 </label>
                 <input
+                  id="company-reg-domain"
                   required
                   placeholder="acme-fintech.com"
                   value={regDomain}
@@ -212,10 +183,11 @@ export function CompanyAdminDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="company-reg-email" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Corporate Email
                 </label>
                 <input
+                  id="company-reg-email"
                   required
                   type="email"
                   placeholder={user.email}
@@ -225,10 +197,11 @@ export function CompanyAdminDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                <label htmlFor="company-reg-website" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Website URL
                 </label>
                 <input
+                  id="company-reg-website"
                   required
                   type="url"
                   placeholder="https://acme-fintech.com"
@@ -283,7 +256,11 @@ export function CompanyAdminDashboard() {
 
                 {company.status === 'APPROVED' ? (
                   <form onSubmit={handleInviteHr} className="flex flex-wrap gap-2">
+                    <label htmlFor="admin-hr-email" className="sr-only">
+                      HR corporate email
+                    </label>
                     <input
+                      id="admin-hr-email"
                       type="email"
                       required
                       placeholder={`hr-name@${company.domain}`}
@@ -291,7 +268,11 @@ export function CompanyAdminDashboard() {
                       onChange={(e) => setHrEmail(e.target.value)}
                       className="ot-input flex-1 min-w-[160px] text-xs"
                     />
+                    <label htmlFor="admin-hr-name" className="sr-only">
+                      HR full name
+                    </label>
                     <input
+                      id="admin-hr-name"
                       type="text"
                       required
                       placeholder="HR Name"
@@ -390,7 +371,11 @@ export function CompanyAdminDashboard() {
                       </p>
                     ) : (
                       <div className="flex gap-2">
+                        <label htmlFor={`appeal-note-${r.id}`} className="sr-only">
+                          Company appeal note for {r.normalizedValue}
+                        </label>
                         <input
+                          id={`appeal-note-${r.id}`}
                           placeholder="Submit company appeal note (min 10 chars)..."
                           value={appealNote[r.id] || ''}
                           onChange={(e) =>

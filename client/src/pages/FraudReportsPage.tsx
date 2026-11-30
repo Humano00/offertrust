@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import type { BlacklistEntry, FraudIndicatorType, FraudReport } from '../../../shared/types';
+import type {
+  FraudIndicatorType,
+  FraudReport,
+  PublicBlacklistEntry,
+} from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
 import { GenericStatusBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -13,7 +18,7 @@ import {
 
 export function FraudReportsPage() {
   const { user } = useAuth();
-  const [blacklist, setBlacklist] = useState<Omit<BlacklistEntry, 'sourceReportId' | 'approvedByUid'>[]>([]);
+  const [blacklist, setBlacklist] = useState<PublicBlacklistEntry[]>([]);
   const [myReports, setMyReports] = useState<FraudReport[]>([]);
   const [filterType, setFilterType] = useState<'ALL' | FraudIndicatorType>('ALL');
 
@@ -135,16 +140,8 @@ export function FraudReportsPage() {
             Reports enter moderator review and are never blacklisted automatically.
           </p>
 
-          {error && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-300">
-              {error}
-            </div>
-          )}
-          {success && (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 p-3 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-              {success}
-            </div>
-          )}
+          {error && <Alert variant="error">{error}</Alert>}
+          {success && <Alert variant="success">{success}</Alert>}
 
           {!user ? (
             <div className="ot-subcard p-4 text-xs text-slate-500 dark:text-slate-400">
@@ -153,56 +150,86 @@ export function FraudReportsPage() {
           ) : (
             <form onSubmit={handleSubmitReport} className="space-y-3">
               <div className="grid grid-cols-3 gap-2">
-                <select
-                  value={indicatorType}
-                  onChange={(e) => setIndicatorType(e.target.value as FraudIndicatorType)}
-                  className="ot-input"
-                >
-                  <option value="EMAIL">Email</option>
-                  <option value="DOMAIN">Domain</option>
-                  <option value="PHONE">Phone</option>
-                </select>
+                <div>
+                  <label htmlFor="fraud-indicator-type" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Type
+                  </label>
+                  <select
+                    id="fraud-indicator-type"
+                    value={indicatorType}
+                    onChange={(e) => setIndicatorType(e.target.value as FraudIndicatorType)}
+                    className="ot-input"
+                  >
+                    <option value="EMAIL">Email</option>
+                    <option value="DOMAIN">Domain</option>
+                    <option value="PHONE">Phone</option>
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label htmlFor="fraud-raw-value" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Indicator Value
+                  </label>
+                  <input
+                    id="fraud-raw-value"
+                    required
+                    placeholder={
+                      indicatorType === 'EMAIL'
+                        ? 'scam@domain.com'
+                        : indicatorType === 'DOMAIN'
+                          ? 'suspicious-site.com'
+                          : '+1-555-0199'
+                    }
+                    value={rawValue}
+                    onChange={(e) => setRawValue(e.target.value)}
+                    className="ot-input"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="fraud-company-claimed" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Company Name Claimed (Optional)
+                </label>
                 <input
-                  required
-                  placeholder={
-                    indicatorType === 'EMAIL'
-                      ? 'scam@domain.com'
-                      : indicatorType === 'DOMAIN'
-                        ? 'suspicious-site.com'
-                        : '+1-555-0199'
-                  }
-                  value={rawValue}
-                  onChange={(e) => setRawValue(e.target.value)}
-                  className="ot-input col-span-2"
+                  id="fraud-company-claimed"
+                  placeholder="Company Name Claimed (optional)"
+                  value={companyNameClaimed}
+                  onChange={(e) => setCompanyNameClaimed(e.target.value)}
+                  className="ot-input"
                 />
               </div>
 
-              <input
-                placeholder="Company Name Claimed (optional)"
-                value={companyNameClaimed}
-                onChange={(e) => setCompanyNameClaimed(e.target.value)}
-                className="ot-input"
-              />
+              <div>
+                <label htmlFor="fraud-description" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Incident Description
+                </label>
+                <textarea
+                  id="fraud-description"
+                  required
+                  minLength={10}
+                  rows={3}
+                  placeholder="Describe what happened (e.g., demanded registration fee)..."
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
 
-              <textarea
-                required
-                minLength={10}
-                rows={3}
-                placeholder="Describe what happened (e.g., demanded registration fee)..."
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="ot-input"
-              />
-
-              <textarea
-                required
-                minLength={5}
-                rows={2}
-                placeholder="Private evidence summary (moderators only)..."
-                value={evidenceSummary}
-                onChange={(e) => setEvidenceSummary(e.target.value)}
-                className="ot-input"
-              />
+              <div>
+                <label htmlFor="fraud-evidence-summary" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Private Evidence Summary (Moderators Only)
+                </label>
+                <textarea
+                  id="fraud-evidence-summary"
+                  required
+                  minLength={5}
+                  rows={2}
+                  placeholder="Private evidence summary (moderators only)..."
+                  value={evidenceSummary}
+                  onChange={(e) => setEvidenceSummary(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
 
               <SpringButton
                 type="submit"

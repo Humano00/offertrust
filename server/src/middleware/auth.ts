@@ -4,7 +4,8 @@ import type { AuthVerifier } from '../auth/authProvider.js';
 import { AuthVerificationError } from '../auth/authProvider.js';
 import type { DataStore } from '../store/types.js';
 import { config } from '../config.js';
-import { computeCompanyHmac, verifyRecordHmac } from '../security/crypto.js';
+import { asyncHandler } from './asyncHandler.js';
+import { checkActorIssuerStanding } from '../services/issuerStanding.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: UserProfile;
@@ -115,98 +116,67 @@ export function createAuthMiddleware(store: DataStore, verifier: AuthVerifier) {
   /**
    * Rechecks HR / Company Admin authorization and company APPROVED status on every sensitive operation.
    */
-  const requireActiveIssuer = async (
-    req: AuthenticatedRequest,
-    res: Response,
-    next: NextFunction
-  ) => {
-    try {
-      if (!req.user) {
-        res.status(401).json({ error: 'Authentication required.', code: 'UNAUTHORIZED' });
-        return;
-      }
-      if (req.user.role !== 'HR' && req.user.role !== 'COMPANY_ADMIN') {
-        res.status(403).json({ error: 'Issuer role required.', code: 'FORBIDDEN' });
-        return;
-      }
-      if (!req.user.companyId) {
-        res.status(403).json({ error: 'No company linked to this account.', code: 'NO_COMPANY' });
-        return;
-      }
+  const requireActiveIssuer = asyncHandler<AuthenticatedRequest>(async (req, res, next) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.', code: 'UNAUTHORIZED' });
+      return;
+    }
+    if (req.user.role !== 'HR' && req.user.role !== 'COMPANY_ADMIN') {
+      res.status(403).json({ error: 'Issuer role required.', code: 'FORBIDDEN' });
+      return;
+    }
+    if (!req.user.companyId) {
+      res.status(403).json({ error: 'No company linked to this account.', code: 'NO_COMPANY' });
+      return;
+    }
 
-      const company = await store.getCompanyById(req.user.companyId);
-      if (!company) {
+    const standing = await checkActorIssuerStanding(store, req.user);
+    if (!standing.ok || !standing.company) {
+      if (standing.reason === 'NO_COMPANY') {
         res.status(403).json({ error: 'Associated company record not found.', code: 'NO_COMPANY' });
         return;
       }
-      const hmacCheckEnabled = Boolean(process.env.APP_HMAC_SECRET) || config.nodeEnv === 'production';
-      if (
-        hmacCheckEnabled &&
-        !verifyRecordHmac(
-          config.hmacSecret,
-          {
-            type: 'COMPANY_V1',
-            id: company.id,
-            domain: company.domain.toLowerCase(),
-            status: company.status,
-            adminUid: company.adminUid,
-          },
-          company.integrityHmac
-        )
-      ) {
+      if (standing.reason === 'INTEGRITY_ERROR') {
         res.status(403).json({
           error: 'Company record failed integrity verification.',
           code: 'INTEGRITY_ERROR',
         });
         return;
       }
-      if (company.status !== 'APPROVED') {
+      if (standing.reason === 'COMPANY_NOT_APPROVED') {
         res.status(403).json({
-          error: `Company verification status is ${company.status}. Only APPROVED companies may perform this action.`,
+          error: `Company verification status is ${standing.companyStatus}. Only APPROVED companies may perform this action.`,
           code: 'COMPANY_NOT_APPROVED',
         });
         return;
       }
-
-      if (req.user.role === 'HR') {
-        const hrRecord = await store.getHrMember(company.id, req.user.uid);
-        if (!hrRecord || hrRecord.status !== 'ACTIVE' || req.user.hrStatus !== 'ACTIVE') {
-          res.status(403).json({
-            error: 'HR account is suspended or not active.',
-            code: 'HR_SUSPENDED',
-          });
-          return;
-        }
-      }
-
-      req.activeCompany = company;
-      next();
-    } catch (err) {
-      next(err);
+      res.status(403).json({
+        error:
+          req.user.role === 'COMPANY_ADMIN'
+            ? 'Not authorized as active Company Admin.'
+            : 'HR account is suspended or not active.',
+        code: 'HR_SUSPENDED',
+      });
+      return;
     }
-  };
 
-  const requireCompanyAdmin = async (
-    req: AuthenticatedRequest,
-    res: Response,
-    next: NextFunction
-  ) => {
-    try {
-      if (!req.user || req.user.role !== 'COMPANY_ADMIN' || !req.user.companyId) {
-        res.status(403).json({ error: 'Company Admin access required.', code: 'FORBIDDEN' });
-        return;
-      }
-      const company = await store.getCompanyById(req.user.companyId);
-      if (!company || company.adminUid !== req.user.uid) {
-        res.status(403).json({ error: 'Not authorized as Company Admin.', code: 'FORBIDDEN' });
-        return;
-      }
-      req.activeCompany = company;
-      next();
-    } catch (err) {
-      next(err);
+    req.activeCompany = standing.company;
+    next();
+  });
+
+  const requireCompanyAdmin = asyncHandler<AuthenticatedRequest>(async (req, res, next) => {
+    if (!req.user || req.user.role !== 'COMPANY_ADMIN' || !req.user.companyId) {
+      res.status(403).json({ error: 'Company Admin access required.', code: 'FORBIDDEN' });
+      return;
     }
-  };
+    const company = await store.getCompanyById(req.user.companyId);
+    if (!company || company.adminUid !== req.user.uid) {
+      res.status(403).json({ error: 'Not authorized as Company Admin.', code: 'FORBIDDEN' });
+      return;
+    }
+    req.activeCompany = company;
+    next();
+  });
 
   return {
     requireAuth,

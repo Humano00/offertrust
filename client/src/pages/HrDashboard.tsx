@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Ban, FilePlus2, History, Lock, RefreshCw } from 'lucide-react';
+import { Ban, FilePlus2, History, RefreshCw } from 'lucide-react';
 import type { OfferRecord } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -16,7 +18,7 @@ import {
 } from '../components/MotionPrimitives';
 
 export function HrDashboard() {
-  const { user, company, mode, loading: authLoading, demoSignIn, openAuthModal } = useAuth();
+  const { user, company, loading: authLoading } = useAuth();
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -114,34 +116,13 @@ export function HrDashboard() {
 
   if (!user || (user.role !== 'HR' && user.role !== 'COMPANY_ADMIN')) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-950 dark:text-white">HR Issuance Portal</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Active, authorized HR accounts belonging to a moderator-approved company can issue, revise, or revoke offers.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2">
-            {mode === 'local-demo' ? (
-              <SpringButton
-                onClick={() => demoSignIn('hr@northstar-demo.example')}
-                className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-              >
-                Sign In as Demo HR
-              </SpringButton>
-            ) : (
-              <SpringButton
-                onClick={openAuthModal}
-                className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-              >
-                Sign In
-              </SpringButton>
-            )}
-          </div>
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="HR Issuance Portal"
+        description="Active, authorized HR accounts belonging to a moderator-approved company can issue, revise, or revoke offers."
+        accent="emerald"
+        demoEmail="hr@northstar-demo.example"
+        demoLabel="Sign In as Demo HR"
+      />
     );
   }
 
@@ -182,11 +163,7 @@ export function HrDashboard() {
         )}
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 text-xs font-medium text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
 
       <SpringCard className="p-6 space-y-4">
         <div className="flex items-center justify-between">
@@ -280,20 +257,25 @@ export function HrDashboard() {
         )}
       </SpringCard>
 
-      <SpringModal open={Boolean(reviseTarget)} onClose={() => setReviseTarget(null)}>
+      <SpringModal
+        open={Boolean(reviseTarget)}
+        onClose={() => setReviseTarget(null)}
+        labelledBy="revise-offer-modal-title"
+      >
         {reviseTarget && (
           <form onSubmit={handleRevise} className="space-y-4">
-            <h3 className="text-lg font-bold text-slate-950 dark:text-white">
+            <h3 id="revise-offer-modal-title" className="text-lg font-bold text-slate-950 dark:text-white">
               Revise {reviseTarget.offerReference} (v{reviseTarget.currentVersion + 1})
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Previous PDF hashes will automatically report as REVISED / SUPERSEDED.
             </p>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="hr-revise-pdf" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 New Final Offer PDF
               </label>
               <input
+                id="hr-revise-pdf"
                 type="file"
                 required
                 accept="application/pdf,.pdf"
@@ -302,50 +284,81 @@ export function HrDashboard() {
               />
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <input
-                placeholder="Role Title"
-                value={reviseRole}
-                onChange={(e) => setReviseRole(e.target.value)}
-                className="ot-input col-span-2 sm:col-span-2"
-              />
-              <input
-                maxLength={6}
-                placeholder="Currency"
-                value={reviseCurrency}
-                onChange={(e) => setReviseCurrency(e.target.value.toUpperCase())}
-                className="ot-input font-mono"
-              />
-              <input
-                type="number"
-                min={0}
-                placeholder="Base Salary"
-                value={reviseBase}
-                onChange={(e) => setReviseBase(e.target.value)}
-                className="ot-input"
-              />
-              <input
-                type="number"
-                min={0}
-                placeholder="Bonus"
-                value={reviseBonus}
-                onChange={(e) => setReviseBonus(e.target.value)}
-                className="ot-input"
-              />
-              <input
-                type="number"
-                min={1}
-                placeholder="Total CTC"
-                value={reviseCtc}
-                onChange={(e) => setReviseCtc(e.target.value)}
-                className="ot-input"
-              />
+              <div className="col-span-2 sm:col-span-2">
+                <label htmlFor="hr-revise-role" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Role Title
+                </label>
+                <input
+                  id="hr-revise-role"
+                  placeholder="Role Title"
+                  value={reviseRole}
+                  onChange={(e) => setReviseRole(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-revise-currency" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Currency
+                </label>
+                <input
+                  id="hr-revise-currency"
+                  maxLength={6}
+                  placeholder="Currency"
+                  value={reviseCurrency}
+                  onChange={(e) => setReviseCurrency(e.target.value.toUpperCase())}
+                  className="ot-input font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-revise-base" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Base Salary
+                </label>
+                <input
+                  id="hr-revise-base"
+                  type="number"
+                  min={0}
+                  placeholder="Base Salary"
+                  value={reviseBase}
+                  onChange={(e) => setReviseBase(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-revise-bonus" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Bonus
+                </label>
+                <input
+                  id="hr-revise-bonus"
+                  type="number"
+                  min={0}
+                  placeholder="Bonus"
+                  value={reviseBonus}
+                  onChange={(e) => setReviseBonus(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-revise-ctc" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Total CTC
+                </label>
+                <input
+                  id="hr-revise-ctc"
+                  type="number"
+                  min={1}
+                  placeholder="Total CTC"
+                  value={reviseCtc}
+                  onChange={(e) => setReviseCtc(e.target.value)}
+                  className="ot-input"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="hr-revise-issuance" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                   Issuance
                 </label>
                 <input
+                  id="hr-revise-issuance"
                   type="date"
                   value={reviseIssuanceDate}
                   onChange={(e) => setReviseIssuanceDate(e.target.value)}
@@ -353,10 +366,11 @@ export function HrDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="hr-revise-joining" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                   Joining
                 </label>
                 <input
+                  id="hr-revise-joining"
                   type="date"
                   value={reviseJoiningDate}
                   onChange={(e) => setReviseJoiningDate(e.target.value)}
@@ -364,10 +378,11 @@ export function HrDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="hr-revise-expiry" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                   Expiry
                 </label>
                 <input
+                  id="hr-revise-expiry"
                   type="date"
                   value={reviseExpiryDate}
                   onChange={(e) => setReviseExpiryDate(e.target.value)}
@@ -375,12 +390,18 @@ export function HrDashboard() {
                 />
               </div>
             </div>
-            <input
-              placeholder="Revision Reason"
-              value={reviseReason}
-              onChange={(e) => setReviseReason(e.target.value)}
-              className="ot-input"
-            />
+            <div>
+              <label htmlFor="hr-revise-reason" className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                Revision Reason
+              </label>
+              <input
+                id="hr-revise-reason"
+                placeholder="Revision Reason"
+                value={reviseReason}
+                onChange={(e) => setReviseReason(e.target.value)}
+                className="ot-input"
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -404,25 +425,32 @@ export function HrDashboard() {
       <SpringModal
         open={Boolean(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
+        labelledBy="revoke-offer-modal-title"
         maxWidthClass="max-w-md"
       >
         {revokeTarget && (
           <form onSubmit={handleRevoke} className="space-y-4">
-            <h3 className="text-lg font-bold text-rose-600 dark:text-rose-400">
+            <h3 id="revoke-offer-modal-title" className="text-lg font-bold text-rose-600 dark:text-rose-400">
               Revoke {revokeTarget.offerReference}?
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Revocation immediately invalidates all active candidate salary shares and marks verification results as REVOKED.
             </p>
-            <textarea
-              required
-              minLength={5}
-              rows={3}
-              placeholder="Official revocation reason..."
-              value={revokeReason}
-              onChange={(e) => setRevokeReason(e.target.value)}
-              className="ot-input"
-            />
+            <div>
+              <label htmlFor="hr-revoke-reason" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Revocation Reason
+              </label>
+              <textarea
+                id="hr-revoke-reason"
+                required
+                minLength={5}
+                rows={3}
+                placeholder="Official revocation reason..."
+                value={revokeReason}
+                onChange={(e) => setRevokeReason(e.target.value)}
+                className="ot-input"
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"

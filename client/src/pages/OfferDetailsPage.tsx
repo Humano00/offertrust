@@ -4,6 +4,8 @@ import { ArrowLeft, Fingerprint, History, Share2 } from 'lucide-react';
 import type { OfferRecord } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import { PageTransition, SkeletonBlock, SpringCard } from '../components/MotionPrimitives';
 
@@ -36,20 +38,16 @@ export function OfferDetailsPage() {
 
   if (!user) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-          Please sign in with the verified candidate or issuer email to view private offer details.
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="Offer Details"
+        description="Please sign in with the verified candidate or issuer email to view private offer details."
+        showAction={false}
+      />
     );
   }
 
   if (error || !offer) {
-    return (
-      <div className="rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-6 text-sm text-rose-700 dark:text-rose-300">
-        {error || 'Offer not found.'}
-      </div>
-    );
+    return <Alert variant="error">{error || 'Offer not found.'}</Alert>;
   }
 
   const isCandidateOwner = offer.candidateEmailNormalized === user.email.toLowerCase();
@@ -145,9 +143,9 @@ export function OfferDetailsPage() {
         </div>
 
         {offer.revocationReason && (
-          <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-300">
+          <Alert variant="error">
             <strong>Revocation Reason:</strong> {offer.revocationReason} ({offer.revokedAt})
-          </div>
+          </Alert>
         )}
 
         <div className="rounded-2xl bg-slate-950 dark:bg-black/70 border border-white/10 p-4 text-slate-200 space-y-1">

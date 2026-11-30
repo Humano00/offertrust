@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import { config } from '../config.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { buildDemoPdfBundle } from '../services/demoSeed.js';
 
 export function createDemoRoutes() {
   const router = Router();
 
-  router.get('/info', async (_req, res, next) => {
-    try {
+  router.get(
+    '/info',
+    asyncHandler(async (_req, res) => {
       if (config.mode !== 'local-demo') {
         res.status(404).json({ error: 'Demo endpoints are disabled in Firebase mode.' });
         return;
@@ -44,13 +46,12 @@ export function createDemoRoutes() {
         demoShareRecipientEmail: 'mentor@peer-review.example',
         demoShareOtp: bundle.demoShareOtp,
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/sample-pdf/:kind', async (req, res, next) => {
-    try {
+  router.get(
+    '/sample-pdf/:kind',
+    asyncHandler(async (req, res) => {
       if (config.mode !== 'local-demo') {
         res.status(404).json({ error: 'Demo endpoints are disabled in Firebase mode.' });
         return;
@@ -83,10 +84,8 @@ export function createDemoRoutes() {
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.setHeader('Cache-Control', 'no-store');
       res.send(pdf);
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   return router;
 }

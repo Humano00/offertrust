@@ -6,7 +6,7 @@ import {
   sha256Buffer,
   sha256String,
 } from '../security/crypto.js';
-import { generateSampleOfferPdf } from '../security/pdf.js';
+import { generateSampleOfferPdf } from './samplePdf.js';
 import type { DataStore } from '../store/types.js';
 
 export interface DemoPdfBundle {

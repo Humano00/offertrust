@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import type { AuthVerifier } from '../auth/authProvider.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import type { DataStore } from '../store/types.js';
 import { generateId } from '../security/crypto.js';
@@ -27,21 +28,29 @@ export function createAuthRoutes(
     });
   });
 
-  router.get('/me', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res) => {
-    const user = req.user!;
-    const company = user.companyId ? await store.getCompanyById(user.companyId) : null;
-    res.json({
-      user,
-      company,
-      mode: config.mode,
-    });
-  });
+  router.get(
+    '/me',
+    noStoreMiddleware,
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const user = req.user!;
+      const company = user.companyId ? await store.getCompanyById(user.companyId) : null;
+      res.json({
+        user,
+        company,
+        mode: config.mode,
+      });
+    })
+  );
 
   /**
    * Privacy data export: returns authenticated user's profile, offers, shares (without token hashes), and reports.
    */
-  router.get('/export', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.get(
+    '/export',
+    noStoreMiddleware,
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       const [offers, shares, fraudReports] = await Promise.all([
         store.listOffersByCandidateEmail(user.email.toLowerCase(), { limit: 200 }),
@@ -67,17 +76,18 @@ export function createAuthRoutes(
         })),
         fraudReports,
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   /**
    * Self-service account deletion & anonymization workflow.
    * Immediately revokes all active salary shares owned by the user.
    */
-  router.delete('/me', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.delete(
+    '/me',
+    noStoreMiddleware,
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       if (user.role === 'COMPANY_ADMIN' || user.role === 'MODERATOR') {
         res.status(409).json({
@@ -109,17 +119,17 @@ export function createAuthRoutes(
         revokedShares: result.revokedShares,
         message: 'Your account has been deleted and all active salary shares have been revoked.',
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   /**
    * Local demo sign-in endpoint. Disabled in Firebase production mode.
    * Role & companyId are NEVER accepted from the request; they are always resolved server-side.
    */
-  router.post('/demo-login', noStoreMiddleware, async (req, res, next) => {
-    try {
+  router.post(
+    '/demo-login',
+    noStoreMiddleware,
+    asyncHandler(async (req, res) => {
       if (config.mode !== 'local-demo' || !verifier.issueDemoToken) {
         res.status(403).json({
           error: 'Demo login is disabled when Firebase Authentication mode is active.',
@@ -171,10 +181,8 @@ export function createAuthRoutes(
         mode: config.mode,
         notice: 'DEMO ONLY: Local authentication token for development and evaluation.',
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   return router;
 }

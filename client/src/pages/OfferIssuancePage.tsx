@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, FileCheck2, Fingerprint, Lock } from 'lucide-react';
+import { ArrowLeft, FileCheck2, Fingerprint } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { computeClientPdfPreview } from '../lib/hashPreview';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { PageTransition, SkeletonBlock, SpringButton, SpringCard } from '../components/MotionPrimitives';
 
 export function OfferIssuancePage() {
@@ -32,17 +34,14 @@ export function OfferIssuancePage() {
 
   if (!user || (user.role !== 'HR' && user.role !== 'COMPANY_ADMIN')) {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-3">
-          <Lock className="mx-auto h-8 w-8 text-slate-400" />
-          <h1 className="text-lg font-bold text-slate-950 dark:text-white">
-            HR Authorization Required
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Only active HR accounts from a moderator-approved company can issue offers.
-          </p>
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="HR Authorization Required"
+        description="Only active HR accounts from a moderator-approved company can issue offers."
+        accent="emerald"
+        demoEmail="hr@northstar-demo.example"
+        demoLabel="Sign In as Demo HR"
+        showAction={!user}
+      />
     );
   }
 
@@ -121,18 +120,15 @@ export function OfferIssuancePage() {
 
       <SpringCard className="p-6 sm:p-7">
         <form onSubmit={handleSubmit} className="space-y-4">
-          {error && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-300">
-              {error}
-            </div>
-          )}
+          {error && <Alert variant="error">{error}</Alert>}
 
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-offer-reference" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Offer Reference
               </label>
               <input
+                id="issue-offer-reference"
                 required
                 placeholder="NS-2026-9001"
                 value={offerReference}
@@ -141,10 +137,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-role-title" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Role / Designation
               </label>
               <input
+                id="issue-role-title"
                 required
                 placeholder="Staff Product Engineer"
                 value={roleTitle}
@@ -153,10 +150,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-candidate-name" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Candidate Name
               </label>
               <input
+                id="issue-candidate-name"
                 required
                 placeholder="Aarav Mehta"
                 value={candidateName}
@@ -165,10 +163,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-candidate-email" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Candidate Email
               </label>
               <input
+                id="issue-candidate-email"
                 required
                 type="email"
                 placeholder="candidate@offertrust.demo"
@@ -181,10 +180,11 @@ export function OfferIssuancePage() {
 
           <div className="grid gap-3.5 sm:grid-cols-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-currency" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Currency
               </label>
               <input
+                id="issue-currency"
                 required
                 maxLength={6}
                 value={currency}
@@ -193,10 +193,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-base-salary" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Base Salary
               </label>
               <input
+                id="issue-base-salary"
                 required
                 type="number"
                 min={0}
@@ -206,10 +207,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-bonus" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Bonus
               </label>
               <input
+                id="issue-bonus"
                 required
                 type="number"
                 min={0}
@@ -219,10 +221,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-total-ctc" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Total CTC
               </label>
               <input
+                id="issue-total-ctc"
                 required
                 type="number"
                 min={1}
@@ -235,10 +238,11 @@ export function OfferIssuancePage() {
 
           <div className="grid gap-3.5 sm:grid-cols-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-issuance-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Issuance Date
               </label>
               <input
+                id="issue-issuance-date"
                 required
                 type="date"
                 value={issuanceDate}
@@ -247,10 +251,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-joining-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Joining Date
               </label>
               <input
+                id="issue-joining-date"
                 required
                 type="date"
                 value={joiningDate}
@@ -259,10 +264,11 @@ export function OfferIssuancePage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label htmlFor="issue-expiry-date" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Expiry Date
               </label>
               <input
+                id="issue-expiry-date"
                 required
                 type="date"
                 value={expiryDate}
@@ -273,10 +279,11 @@ export function OfferIssuancePage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+            <label htmlFor="issue-offer-pdf" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Final Offer PDF (Max 5 MB · Max 10 Pages)
             </label>
             <input
+              id="issue-offer-pdf"
               type="file"
               required
               accept="application/pdf,.pdf"

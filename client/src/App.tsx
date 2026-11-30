@@ -39,7 +39,6 @@ const ModeratorDashboard = lazy(() =>
 const FraudReportsPage = lazy(() =>
   import('./pages/FraudReportsPage').then((m) => ({ default: m.FraudReportsPage }))
 );
-const PricingPage = lazy(() => import('./pages/PricingPage').then((m) => ({ default: m.PricingPage })));
 const SecurityPage = lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
 const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default: m.TermsPage })));
@@ -65,7 +64,6 @@ export function App() {
                 <Suspense fallback={<RouteFallback />}>
                   <Routes>
                     <Route path="/" element={<LandingPage />} />
-                    <Route path="/pricing" element={<PricingPage />} />
                     <Route path="/security" element={<SecurityPage />} />
                     <Route path="/privacy" element={<PrivacyPage />} />
                     <Route path="/terms" element={<TermsPage />} />

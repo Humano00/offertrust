@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import { computeCompanyHmac, generateId } from '../security/crypto.js';
 import {
@@ -11,7 +12,6 @@ import {
   normalizeEmail,
   parsePaginationQuery,
 } from '../security/validators.js';
-import { StoreConflictError, StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
 
 const HrStatusUpdateSchema = z.object({
@@ -31,8 +31,11 @@ export function createCompanyRoutes(
 ) {
   const router = Router();
 
-  router.post('/register', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/register',
+    noStoreMiddleware,
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       if (user.role === 'MODERATOR') {
         res.status(403).json({ error: 'Moderators cannot register a company.', code: 'FORBIDDEN' });
@@ -115,17 +118,14 @@ export function createCompanyRoutes(
         message:
           'Company registration submitted for moderator review. Domain matching alone does not grant issuance privileges.',
       });
-    } catch (err) {
-      if (err instanceof StoreConflictError) {
-        res.status(409).json({ error: err.message, code: err.code });
-        return;
-      }
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/my', noStoreMiddleware, authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.get(
+    '/my',
+    noStoreMiddleware,
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       if (!user.companyId) {
         res.json({ company: null, hrMembers: [], auditLogs: [] });
@@ -145,111 +145,101 @@ export function createCompanyRoutes(
           : [[], []];
 
       res.json({ company, hrMembers, auditLogs });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   router.post(
     '/hr',
     noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        const admin = req.user!;
-        const company = req.activeCompany!;
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const admin = req.user!;
+      const company = req.activeCompany!;
 
-        if (company.status !== 'APPROVED') {
-          res.status(403).json({
-            error: `Company must be APPROVED by a moderator before authorizing HR accounts (current: ${company.status}).`,
-            code: 'COMPANY_NOT_APPROVED',
-          });
-          return;
-        }
-
-        const parsed = HrInviteSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: 'Invalid HR invite payload.', details: parsed.error.flatten() });
-          return;
-        }
-
-        const hrEmail = normalizeEmail(parsed.data.email);
-        const domainCheck = isCorporateDomainValid(company.domain, hrEmail);
-        if (!domainCheck.valid) {
-          res.status(400).json({
-            error: `HR email must belong to approved corporate domain ${company.domain} and cannot be a public provider.`,
-            code: 'INVALID_HR_EMAIL_DOMAIN',
-          });
-          return;
-        }
-
-        const existingUser = await store.getUserByEmail(hrEmail);
-        if (existingUser && existingUser.companyId && existingUser.companyId !== company.id) {
-          res.status(409).json({
-            error: 'This email is already linked to a different company.',
-            code: 'USER_BELONGS_TO_OTHER_COMPANY',
-          });
-          return;
-        }
-        if (
-          existingUser &&
-          (existingUser.role === 'MODERATOR' || existingUser.role === 'COMPANY_ADMIN')
-        ) {
-          res.status(409).json({
-            error: `${existingUser.role === 'MODERATOR' ? 'Moderator' : 'Company Admin'} accounts cannot be reassigned as company HR.`,
-            code: 'ROLE_CONFLICT',
-          });
-          return;
-        }
-
-        const now = new Date().toISOString();
-        const hrUid = existingUser ? existingUser.uid : generateId('hr');
-
-        const member = await store.inviteOrAuthorizeHr(
-          {
-            uid: hrUid,
-            companyId: company.id,
-            email: hrEmail,
-            displayName: parsed.data.displayName,
-            status: 'ACTIVE',
-            invitedBy: admin.uid,
-            createdAt: now,
-            updatedAt: now,
-          },
-          {
-            uid: hrUid,
-            email: hrEmail,
-            emailVerified: true,
-            displayName: parsed.data.displayName,
-            role: 'HR',
-            companyId: company.id,
-            hrStatus: 'ACTIVE',
-            createdAt: existingUser?.createdAt || now,
-          },
-          {
-            id: generateId('audit'),
-            actorUid: admin.uid,
-            actorEmail: admin.email,
-            actorRole: 'COMPANY_ADMIN',
-            action: 'HR_AUTHORIZED',
-            targetType: 'HR',
-            targetId: hrUid,
-            companyId: company.id,
-            metadata: { hrEmail },
-            createdAt: now,
-          }
-        );
-
-        res.status(201).json({ hrMember: member });
-      } catch (err) {
-        if (err instanceof StoreConflictError) {
-          res.status(409).json({ error: err.message, code: err.code });
-          return;
-        }
-        next(err);
+      if (company.status !== 'APPROVED') {
+        res.status(403).json({
+          error: `Company must be APPROVED by a moderator before authorizing HR accounts (current: ${company.status}).`,
+          code: 'COMPANY_NOT_APPROVED',
+        });
+        return;
       }
-    }
+
+      const parsed = HrInviteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid HR invite payload.', details: parsed.error.flatten() });
+        return;
+      }
+
+      const hrEmail = normalizeEmail(parsed.data.email);
+      const domainCheck = isCorporateDomainValid(company.domain, hrEmail);
+      if (!domainCheck.valid) {
+        res.status(400).json({
+          error: `HR email must belong to approved corporate domain ${company.domain} and cannot be a public provider.`,
+          code: 'INVALID_HR_EMAIL_DOMAIN',
+        });
+        return;
+      }
+
+      const existingUser = await store.getUserByEmail(hrEmail);
+      if (existingUser && existingUser.companyId && existingUser.companyId !== company.id) {
+        res.status(409).json({
+          error: 'This email is already linked to a different company.',
+          code: 'USER_BELONGS_TO_OTHER_COMPANY',
+        });
+        return;
+      }
+      if (
+        existingUser &&
+        (existingUser.role === 'MODERATOR' || existingUser.role === 'COMPANY_ADMIN')
+      ) {
+        res.status(409).json({
+          error: `${existingUser.role === 'MODERATOR' ? 'Moderator' : 'Company Admin'} accounts cannot be reassigned as company HR.`,
+          code: 'ROLE_CONFLICT',
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const hrUid = existingUser ? existingUser.uid : generateId('hr');
+
+      const member = await store.inviteOrAuthorizeHr(
+        {
+          uid: hrUid,
+          companyId: company.id,
+          email: hrEmail,
+          displayName: parsed.data.displayName,
+          status: 'ACTIVE',
+          invitedBy: admin.uid,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          uid: hrUid,
+          email: hrEmail,
+          emailVerified: true,
+          displayName: parsed.data.displayName,
+          role: 'HR',
+          companyId: company.id,
+          hrStatus: 'ACTIVE',
+          createdAt: existingUser?.createdAt || now,
+        },
+        {
+          id: generateId('audit'),
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+          actorRole: 'COMPANY_ADMIN',
+          action: 'HR_AUTHORIZED',
+          targetType: 'HR',
+          targetId: hrUid,
+          companyId: company.id,
+          metadata: { hrEmail },
+          createdAt: now,
+        }
+      );
+
+      res.status(201).json({ hrMember: member });
+    })
   );
 
   router.patch(
@@ -257,41 +247,33 @@ export function createCompanyRoutes(
     noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        const admin = req.user!;
-        const company = req.activeCompany!;
-        const hrUid = String(req.params.uid);
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const admin = req.user!;
+      const company = req.activeCompany!;
+      const hrUid = String(req.params.uid);
 
-        const parsed = HrStatusUpdateSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: 'Invalid HR status.', details: parsed.error.flatten() });
-          return;
-        }
-
-        const now = new Date().toISOString();
-        const updated = await store.updateHrStatus(company.id, hrUid, parsed.data.status, {
-          id: generateId('audit'),
-          actorUid: admin.uid,
-          actorEmail: admin.email,
-          actorRole: 'COMPANY_ADMIN',
-          action: parsed.data.status === 'SUSPENDED' ? 'HR_SUSPENDED' : 'HR_REACTIVATED',
-          targetType: 'HR',
-          targetId: hrUid,
-          companyId: company.id,
-          metadata: { newStatus: parsed.data.status },
-          createdAt: now,
-        });
-
-        res.json({ hrMember: updated });
-      } catch (err) {
-        if (err instanceof StoreNotFoundError) {
-          res.status(404).json({ error: err.message, code: 'NOT_FOUND' });
-          return;
-        }
-        next(err);
+      const parsed = HrStatusUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid HR status.', details: parsed.error.flatten() });
+        return;
       }
-    }
+
+      const now = new Date().toISOString();
+      const updated = await store.updateHrStatus(company.id, hrUid, parsed.data.status, {
+        id: generateId('audit'),
+        actorUid: admin.uid,
+        actorEmail: admin.email,
+        actorRole: 'COMPANY_ADMIN',
+        action: parsed.data.status === 'SUSPENDED' ? 'HR_SUSPENDED' : 'HR_REACTIVATED',
+        targetType: 'HR',
+        targetId: hrUid,
+        companyId: company.id,
+        metadata: { newStatus: parsed.data.status },
+        createdAt: now,
+      });
+
+      res.json({ hrMember: updated });
+    })
   );
 
   router.get(
@@ -299,16 +281,12 @@ export function createCompanyRoutes(
     noStoreMiddleware,
     authMiddleware.requireAuth,
     authMiddleware.requireCompanyAdmin,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        const company = req.activeCompany!;
-        const { limit, offset } = parsePaginationQuery(req.query);
-        const logs = await store.listAuditLogs({ companyId: company.id, limit, offset });
-        res.json({ auditLogs: logs });
-      } catch (err) {
-        next(err);
-      }
-    }
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const company = req.activeCompany!;
+      const { limit, offset } = parsePaginationQuery(req.query);
+      const logs = await store.listAuditLogs({ companyId: company.id, limit, offset });
+      res.json({ auditLogs: logs });
+    })
   );
 
   /**
@@ -317,40 +295,36 @@ export function createCompanyRoutes(
   router.post(
     '/invite-request',
     authMiddleware.optionalAuth,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        const parsed = ColdStartInviteSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: 'Invalid company invitation request.', details: parsed.error.flatten() });
-          return;
-        }
-        const now = new Date().toISOString();
-        await store.appendAuditLog({
-          id: generateId('audit'),
-          actorUid: req.user?.uid || 'anonymous_candidate',
-          actorEmail: req.user?.email || 'anonymous@candidate.local',
-          actorRole: req.user?.role || 'CANDIDATE',
-          action: 'COLD_START_ISSUER_INVITE_REQUESTED',
-          targetType: 'COMPANY',
-          targetId: parsed.data.companyDomain.toLowerCase(),
-          metadata: {
-            companyName: parsed.data.companyName,
-            companyDomain: parsed.data.companyDomain.toLowerCase(),
-            hrContactEmail: parsed.data.hrContactEmail ? normalizeEmail(parsed.data.hrContactEmail) : null,
-            note: parsed.data.note || null,
-          },
-          createdAt: now,
-        });
-
-        res.status(201).json({
-          recorded: true,
-          message:
-            'Issuer verification invitation logged. An authorized company admin can register and request moderator approval.',
-        });
-      } catch (err) {
-        next(err);
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const parsed = ColdStartInviteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid company invitation request.', details: parsed.error.flatten() });
+        return;
       }
-    }
+      const now = new Date().toISOString();
+      await store.appendAuditLog({
+        id: generateId('audit'),
+        actorUid: req.user?.uid || 'anonymous_candidate',
+        actorEmail: req.user?.email || 'anonymous@candidate.local',
+        actorRole: req.user?.role || 'CANDIDATE',
+        action: 'COLD_START_ISSUER_INVITE_REQUESTED',
+        targetType: 'COMPANY',
+        targetId: parsed.data.companyDomain.toLowerCase(),
+        metadata: {
+          companyName: parsed.data.companyName,
+          companyDomain: parsed.data.companyDomain.toLowerCase(),
+          hrContactEmail: parsed.data.hrContactEmail ? normalizeEmail(parsed.data.hrContactEmail) : null,
+          note: parsed.data.note || null,
+        },
+        createdAt: now,
+      });
+
+      res.status(201).json({
+        recorded: true,
+        message:
+          'Issuer verification invitation logged. An authorized company admin can register and request moderator approval.',
+      });
+    })
   );
 
   return router;

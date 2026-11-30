@@ -23,7 +23,7 @@ import {
   StaggerItem,
   StaggerList,
 } from '../components/MotionPrimitives';
-import type { VerificationVerdict } from '../../../shared/types';
+import type { DemoInfoResponse, VerificationVerdict } from '../../../shared/types';
 
 const PREVIEW_STATES: Record<
   'verified' | 'modified' | 'scam',
@@ -65,12 +65,7 @@ const PREVIEW_STATES: Record<
 export function LandingPage() {
   const { mode, demoSignIn } = useAuth();
   const [previewTab, setPreviewTab] = useState<'verified' | 'modified' | 'scam'>('verified');
-  const [demoInfo, setDemoInfo] = useState<{
-    demoShareToken: string;
-    demoShareOtp: string;
-    demoShareRecipientEmail: string;
-    demoOfferReference: string;
-  } | null>(null);
+  const [demoInfo, setDemoInfo] = useState<DemoInfoResponse | null>(null);
 
   useEffect(() => {
     if (mode === 'local-demo') {
@@ -126,12 +121,12 @@ export function LandingPage() {
           </div>
         </div>
 
-        {/* Live Interactive Ledger Preview Card */}
+        {/* Static Example Verification Preview Card */}
         <div className="lg:col-span-5">
           <SpringCard className="p-5 sm:p-6 space-y-4 relative overflow-hidden">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                Live Verification Engine
+                Example results (static preview)
               </span>
               <SegmentedTabs
                 layoutId="landingPreviewTab"
@@ -296,7 +291,7 @@ export function LandingPage() {
               Ready to verify a job offer or register your hiring team?
             </div>
             <div className="text-xs text-slate-600 dark:text-slate-400">
-              Free forever for job seekers. Corporate verification takes minutes to request.
+              Upload any offer PDF for SHA-256 verification or submit a corporate issuer registration for moderator review.
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -307,10 +302,10 @@ export function LandingPage() {
               Register Employer
             </Link>
             <Link
-              to="/pricing"
+              to="/verify"
               className="rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
             >
-              View Plans →
+              Verify Offer PDF →
             </Link>
           </div>
         </div>

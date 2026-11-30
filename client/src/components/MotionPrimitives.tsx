@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AnimatePresence, motion, type HTMLMotionProps } from 'motion/react';
 
 export const SPRING_SNAPPY = {
@@ -153,6 +153,7 @@ export function SegmentedTabs<T extends string>({
           <button
             key={tab.id}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(tab.id)}
             className={`relative inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               active
@@ -188,17 +189,81 @@ export function SkeletonBlock({ className = 'h-24 w-full' }: { className?: strin
   );
 }
 
+const MODAL_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function SpringModal({
   open,
   onClose,
   children,
+  labelledBy,
   maxWidthClass = 'max-w-lg',
 }: {
   open: boolean;
   onClose: () => void;
   children: React.ReactNode;
+  labelledBy?: string;
   maxWidthClass?: string;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+      const focusTimer = window.setTimeout(() => {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const firstFocusable = panel.querySelector<HTMLElement>(MODAL_FOCUSABLE_SELECTOR);
+        (firstFocusable ?? panel).focus();
+      }, 0);
+
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+          return;
+        }
+        if (e.key === 'Tab') {
+          const panel = panelRef.current;
+          if (!panel) return;
+          const focusables = Array.from(panel.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR));
+          if (focusables.length === 0) {
+            e.preventDefault();
+            panel.focus();
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          if (e.shiftKey) {
+            if (!active || active === first || !panel.contains(active)) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (!active || active === last || !panel.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.clearTimeout(focusTimer);
+        document.removeEventListener('keydown', handleKeyDown);
+      };
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    }
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
@@ -213,11 +278,16 @@ export function SpringModal({
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm p-4"
         >
           <motion.div
+            ref={panelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={labelledBy}
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.94, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             transition={SPRING_SNAPPY}
-            className={`w-full ${maxWidthClass} rounded-2xl border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0D111A] p-6 shadow-2xl shadow-slate-950/25`}
+            className={`w-full ${maxWidthClass} rounded-2xl border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0D111A] p-6 shadow-2xl shadow-slate-950/25 outline-none`}
           >
             {children}
           </motion.div>

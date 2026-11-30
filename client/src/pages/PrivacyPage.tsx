@@ -24,7 +24,7 @@ export function PrivacyPage() {
             1. Zero Permanent PDF Retention
           </h2>
           <p>
-            OfferTrust inspects uploaded PDF buffers transiently in memory to check binary structure, compute the SHA-256 fingerprint, and run deterministic fraud signal checks. Original PDF files are never permanently saved to the database or object storage.
+            OfferTrust inspects uploaded PDF buffers in memory to verify binary structure, compute the SHA-256 fingerprint, and extract text for deterministic fraud checks. Extracted PDF text and parse metadata may remain briefly in a bounded in-memory server cache (up to 64 entries) to avoid repeating identical parses, and neither uploaded PDFs nor extracted text are written to disk or object storage.
           </p>
         </section>
 
@@ -42,7 +42,7 @@ export function PrivacyPage() {
             3. Optional AI Risk Assistance
           </h2>
           <p>
-            When AI analysis is enabled during offer verification, email local-parts, phone numbers, national ID patterns, and labeled personal identifiers are redacted before text snippets are sent to the backend Gemini integration. You can disable AI assistance at any time via the toggle on the Verify Offer page.
+            When AI analysis is enabled during offer verification, email local-parts, phone numbers, national ID patterns, and labeled personal identifiers are redacted before text snippets are sent to the backend Gemini integration, and successful AI summaries may be cached briefly in memory (up to 100 entries, 5-minute TTL). You can disable AI assistance at any time via the toggle on the Verify Offer page.
           </p>
         </section>
 
@@ -51,11 +51,11 @@ export function PrivacyPage() {
             4. Data Export &amp; Account Deletion
           </h2>
           <p>
-            Authenticated users can download a complete JSON archive of their profile, owned offer records, created salary shares, and fraud reports from the{' '}
+            Authenticated users can download a JSON archive of their profile, owned offer records, salary shares (without token hashes), and submitted fraud reports from the{' '}
             <Link to="/candidate" className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">
               Candidate Vault
             </Link>
-            . Deleting your account immediately revokes all active salary shares and anonymizes submitted fraud reports.
+            . Deleting your account removes your user profile, immediately revokes your active salary shares, and removes your reporter email from submitted fraud reports, while employer-issued offer records and audit log entries are retained. Company Admin and Moderator accounts require administrative handover before deletion.
           </p>
         </section>
       </SpringCard>

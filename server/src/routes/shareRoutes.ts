@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { SharedOfferPublicView } from '../../../shared/types.js';
 import { config } from '../config.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import {
   generateDemoOtp,
@@ -16,7 +17,7 @@ import {
   normalizeEmail,
   parsePaginationQuery,
 } from '../security/validators.js';
-import { StoreConflictError, StoreNotFoundError } from '../store/sqliteStore.js';
+import { checkOfferIssuerStanding } from '../services/issuerStanding.js';
 import type { DataStore } from '../store/types.js';
 
 const RecipientVerifySchema = z.object({
@@ -33,8 +34,10 @@ export function createShareRoutes(
   router.use(noStoreMiddleware);
 
   // Candidate: create a private salary share bound to the current active offer version
-  router.post('/', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/',
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       const parsed = CreateShareSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -64,32 +67,22 @@ export function createShareRoutes(
         return;
       }
 
-      const [company, hrMemberCheck, issuerUserCheck] = await Promise.all([
-        store.getCompanyById(offer.companyId),
-        store.getHrMember(offer.companyId, offer.issuedByUid),
-        store.getUserByUid(offer.issuedByUid),
-      ]);
-      if (!company || company.status !== 'APPROVED') {
-        res.status(409).json({
-          error: 'Cannot share an offer whose issuer company is not approved.',
-          code: 'ISSUER_NOT_APPROVED',
-        });
-        return;
-      }
-      const isCompanyAdminIssuerCheck = Boolean(
-        company.adminUid === offer.issuedByUid &&
-          issuerUserCheck &&
-          issuerUserCheck.role === 'COMPANY_ADMIN' &&
-          issuerUserCheck.companyId === company.id
-      );
-      if (
-        !isCompanyAdminIssuerCheck &&
-        (!hrMemberCheck ||
-          hrMemberCheck.status !== 'ACTIVE' ||
-          !issuerUserCheck ||
-          issuerUserCheck.role !== 'HR' ||
-          issuerUserCheck.hrStatus !== 'ACTIVE')
-      ) {
+      const standing = await checkOfferIssuerStanding(store, offer, req.user);
+      if (!standing.ok) {
+        if (standing.reason === 'INTEGRITY_ERROR') {
+          res.status(409).json({
+            error: 'Offer or issuer record failed integrity verification.',
+            code: 'INTEGRITY_ERROR',
+          });
+          return;
+        }
+        if (standing.reason === 'NO_COMPANY' || standing.reason === 'COMPANY_NOT_APPROVED') {
+          res.status(409).json({
+            error: 'Cannot share an offer whose issuer company is not approved.',
+            code: 'ISSUER_NOT_APPROVED',
+          });
+          return;
+        }
         res.status(409).json({
           error: 'Cannot share an offer whose issuing HR account is suspended.',
           code: 'ISSUER_SUSPENDED',
@@ -160,14 +153,14 @@ export function createShareRoutes(
           ? 'DEMO ONLY: Share this one-time code with the recipient. In production Firebase mode, recipients authenticate via Firebase Auth.'
           : undefined,
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   // Candidate: list shares created for their offer
-  router.get('/offer/:offerId', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.get(
+    '/offer/:offerId',
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       const offerId = String(req.params.offerId);
       const offer = await store.getOfferById(offerId);
@@ -197,14 +190,14 @@ export function createShareRoutes(
           createdAt: s.createdAt,
         })),
       });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   // Candidate: revoke a share
-  router.post('/:shareId/revoke', authMiddleware.requireAuth, async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/:shareId/revoke',
+    authMiddleware.requireAuth,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const user = req.user!;
       const shareId = String(req.params.shareId);
       const updated = await store.revokeShare(shareId, user.uid, {
@@ -225,18 +218,8 @@ export function createShareRoutes(
           revokedAt: updated.revokedAt,
         },
       });
-    } catch (err) {
-      if (err instanceof StoreNotFoundError) {
-        res.status(404).json({ error: err.message, code: 'NOT_FOUND' });
-        return;
-      }
-      if (err instanceof StoreConflictError && err.code === 'FORBIDDEN') {
-        res.status(403).json({ error: err.message, code: 'FORBIDDEN' });
-        return;
-      }
-      next(err);
-    }
-  });
+    })
+  );
 
   /**
    * Recipient: inspect share metadata (does NOT expose salary data until recipient is authorized)
@@ -244,25 +227,21 @@ export function createShareRoutes(
   router.get(
     '/meta/:token',
     shareViewLimiter,
-    async (req, res, next) => {
-      try {
-        const token = String(req.params.token || '');
-        const tokenHash = sha256String(token);
-        const share = await store.getSalaryShareByTokenHash(tokenHash);
-        if (!share) {
-          res.status(404).json({ error: 'Share link is invalid or unavailable.', code: 'SHARE_NOT_FOUND' });
-          return;
-        }
-        res.json({
-          requiresRecipientVerification: true,
-          mode: config.mode,
-          expiresAt: share.expiresAt,
-          revoked: share.revoked,
-        });
-      } catch (err) {
-        next(err);
+    asyncHandler(async (req, res) => {
+      const token = String(req.params.token || '');
+      const tokenHash = sha256String(token);
+      const share = await store.getSalaryShareByTokenHash(tokenHash);
+      if (!share) {
+        res.status(404).json({ error: 'Share link is invalid or unavailable.', code: 'SHARE_NOT_FOUND' });
+        return;
       }
-    }
+      res.json({
+        requiresRecipientVerification: true,
+        mode: config.mode,
+        expiresAt: share.expiresAt,
+        revoked: share.revoked,
+      });
+    })
   );
 
   /**
@@ -273,163 +252,147 @@ export function createShareRoutes(
     '/view/:token',
     shareViewLimiter,
     authMiddleware.optionalAuth,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        const rawToken = String(req.params.token || '');
-        if (!rawToken || rawToken.length < 16) {
-          res.status(404).json({ error: 'Share link is invalid.', code: 'SHARE_NOT_FOUND' });
-          return;
-        }
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const rawToken = String(req.params.token || '');
+      if (!rawToken || rawToken.length < 16) {
+        res.status(404).json({ error: 'Share link is invalid.', code: 'SHARE_NOT_FOUND' });
+        return;
+      }
 
-        const tokenHash = sha256String(rawToken);
-        const share = await store.getSalaryShareByTokenHash(tokenHash);
-        if (!share) {
-          res.status(404).json({ error: 'Share link is invalid or unavailable.', code: 'SHARE_NOT_FOUND' });
-          return;
-        }
+      const tokenHash = sha256String(rawToken);
+      const share = await store.getSalaryShareByTokenHash(tokenHash);
+      if (!share) {
+        res.status(404).json({ error: 'Share link is invalid or unavailable.', code: 'SHARE_NOT_FOUND' });
+        return;
+      }
 
-        if (share.revoked) {
-          res.status(410).json({ error: 'This salary share has been revoked.', code: 'SHARE_REVOKED' });
-          return;
-        }
+      if (share.revoked) {
+        res.status(410).json({ error: 'This salary share has been revoked.', code: 'SHARE_REVOKED' });
+        return;
+      }
 
-        if (new Date(share.expiresAt).getTime() <= Date.now()) {
-          res.status(410).json({ error: 'This salary share link has expired.', code: 'SHARE_EXPIRED' });
-          return;
-        }
+      if (new Date(share.expiresAt).getTime() <= Date.now()) {
+        res.status(410).json({ error: 'This salary share link has expired.', code: 'SHARE_EXPIRED' });
+        return;
+      }
 
-        // Recipient authorization: authenticated email match OR (in local-demo mode only) email + OTP match
-        const parsedBody = RecipientVerifySchema.safeParse(req.body || {});
-        const bodyEmail = parsedBody.success && parsedBody.data.recipientEmail
-          ? normalizeEmail(parsedBody.data.recipientEmail)
-          : '';
-        const bodyOtp = parsedBody.success && parsedBody.data.demoOtp ? parsedBody.data.demoOtp : '';
+      // Recipient authorization: authenticated email match OR (in local-demo mode only) email + OTP match
+      const parsedBody = RecipientVerifySchema.safeParse(req.body || {});
+      const bodyEmail = parsedBody.success && parsedBody.data.recipientEmail
+        ? normalizeEmail(parsedBody.data.recipientEmail)
+        : '';
+      const bodyOtp = parsedBody.success && parsedBody.data.demoOtp ? parsedBody.data.demoOtp : '';
 
-        const authenticatedRecipientMatch = Boolean(
-          req.user && req.user.email.toLowerCase() === share.recipientEmail.toLowerCase()
-        );
+      const authenticatedRecipientMatch = Boolean(
+        req.user && req.user.email.toLowerCase() === share.recipientEmail.toLowerCase()
+      );
 
-        const demoOtpMatch = Boolean(
-          config.mode === 'local-demo' &&
-            share.recipientVerifiedDemoOtp &&
-            bodyEmail === share.recipientEmail.toLowerCase() &&
-            bodyOtp.length === share.recipientVerifiedDemoOtp.length &&
-            safeTimingEqual(bodyOtp, share.recipientVerifiedDemoOtp)
-        );
+      const demoOtpMatch = Boolean(
+        config.mode === 'local-demo' &&
+          share.recipientVerifiedDemoOtp &&
+          bodyEmail === share.recipientEmail.toLowerCase() &&
+          bodyOtp.length === share.recipientVerifiedDemoOtp.length &&
+          safeTimingEqual(bodyOtp, share.recipientVerifiedDemoOtp)
+      );
 
-        if (!authenticatedRecipientMatch && !demoOtpMatch) {
-          res.status(403).json({
-            error:
-              config.mode === 'local-demo'
-                ? 'Recipient verification required. Sign in as the recipient email or provide the recipient email and DEMO ONLY verification code.'
-                : 'Recipient authentication required. Please sign in with the authorized recipient email.',
-            code: 'RECIPIENT_UNAUTHORIZED',
-          });
-          return;
-        }
+      if (!authenticatedRecipientMatch && !demoOtpMatch) {
+        res.status(403).json({
+          error:
+            config.mode === 'local-demo'
+              ? 'Recipient verification required. Sign in as the recipient email or provide the recipient email and DEMO ONLY verification code.'
+              : 'Recipient authentication required. Please sign in with the authorized recipient email.',
+          code: 'RECIPIENT_UNAUTHORIZED',
+        });
+        return;
+      }
 
-        // Re-check offer, version binding, and issuer status on EVERY access
-        const offer = await store.markOfferExpiredIfNeeded(share.offerId);
-        if (!offer || offer.status !== 'ACTIVE') {
+      // Re-check offer, version binding, integrity, and issuer status on EVERY access
+      const offer = await store.markOfferExpiredIfNeeded(share.offerId);
+      if (!offer || offer.status !== 'ACTIVE') {
+        res.status(410).json({
+          error: 'The underlying offer is no longer active.',
+          code: 'OFFER_INACTIVE',
+        });
+        return;
+      }
+
+      if (offer.currentVersion !== share.offerVersion) {
+        res.status(410).json({
+          error: 'This share was bound to an earlier offer version that has since been revised.',
+          code: 'SHARE_VERSION_SUPERSEDED',
+        });
+        return;
+      }
+
+      const standing = await checkOfferIssuerStanding(store, offer, req.user);
+      if (!standing.ok) {
+        if (standing.reason === 'INTEGRITY_ERROR') {
           res.status(410).json({
-            error: 'The underlying offer is no longer active.',
-            code: 'OFFER_INACTIVE',
+            error: 'Offer or issuer record failed integrity verification.',
+            code: 'INTEGRITY_ERROR',
           });
           return;
         }
-
-        if (offer.currentVersion !== share.offerVersion) {
-          res.status(410).json({
-            error: 'This share was bound to an earlier offer version that has since been revised.',
-            code: 'SHARE_VERSION_SUPERSEDED',
-          });
-          return;
-        }
-
-        const [company, hrMember, issuerUser] = await Promise.all([
-          store.getCompanyById(offer.companyId),
-          store.getHrMember(offer.companyId, offer.issuedByUid),
-          req.user && req.user.uid === offer.issuedByUid
-            ? Promise.resolve(req.user)
-            : store.getUserByUid(offer.issuedByUid),
-        ]);
-        if (!company || company.status !== 'APPROVED') {
+        if (standing.reason === 'NO_COMPANY' || standing.reason === 'COMPANY_NOT_APPROVED') {
           res.status(410).json({
             error: 'The issuing company is currently suspended or not approved.',
             code: 'ISSUER_SUSPENDED',
           });
           return;
         }
-        const isCompanyAdminIssuer = Boolean(
-          company.adminUid === offer.issuedByUid &&
-            issuerUser &&
-            issuerUser.role === 'COMPANY_ADMIN' &&
-            issuerUser.companyId === company.id
-        );
-        if (
-          !isCompanyAdminIssuer &&
-          (!hrMember ||
-            hrMember.status !== 'ACTIVE' ||
-            !issuerUser ||
-            issuerUser.role !== 'HR' ||
-            issuerUser.hrStatus !== 'ACTIVE')
-        ) {
-          res.status(410).json({
-            error: 'The issuing HR account is suspended.',
-            code: 'ISSUER_SUSPENDED',
-          });
-          return;
-        }
-
-        const nowIso = new Date().toISOString();
-        await Promise.all([
-          store.recordShareAccess(share.id, nowIso),
-          store.appendAuditLog({
-            id: generateId('audit'),
-            actorUid: req.user?.uid || 'verified_recipient',
-            actorEmail: share.recipientEmail,
-            actorRole: req.user?.role || 'CANDIDATE',
-            action: 'SALARY_SHARE_ACCESSED',
-            targetType: 'SHARE',
-            targetId: share.id,
-            createdAt: nowIso,
-          }),
-        ]);
-
-        // Strict server-side allowlisted response fields. Hidden fields are NEVER present.
-        const allowed = new Set(share.allowedFields);
-        const fields: SharedOfferPublicView['fields'] = {};
-        if (allowed.has('company')) fields.company = offer.companyName;
-        if (allowed.has('role')) fields.role = offer.roleTitle;
-        if (allowed.has('baseSalary')) {
-          fields.baseSalary = offer.baseSalary;
-          fields.currency = offer.currency;
-        }
-        if (allowed.has('bonus')) {
-          fields.bonus = offer.bonus;
-          fields.currency = offer.currency;
-        }
-        if (allowed.has('ctc')) {
-          fields.ctc = offer.ctc;
-          fields.currency = offer.currency;
-        }
-        if (allowed.has('joiningDate')) fields.joiningDate = offer.joiningDate;
-
-        const payload: SharedOfferPublicView = {
-          shareId: share.id,
-          offerVersion: share.offerVersion,
-          expiresAt: share.expiresAt,
-          watermarkText: `Shared with ${share.recipientEmail} • OfferTrust v${share.offerVersion}`,
-          fields,
-          issuerVerified: true,
-          isDemo: offer.isDemo,
-        };
-
-        res.json(payload);
-      } catch (err) {
-        next(err);
+        res.status(410).json({
+          error: 'The issuing HR account is suspended.',
+          code: 'ISSUER_SUSPENDED',
+        });
+        return;
       }
-    }
+
+      const nowIso = new Date().toISOString();
+      await Promise.all([
+        store.recordShareAccess(share.id, nowIso),
+        store.appendAuditLog({
+          id: generateId('audit'),
+          actorUid: req.user?.uid || 'verified_recipient',
+          actorEmail: share.recipientEmail,
+          actorRole: req.user?.role || 'CANDIDATE',
+          action: 'SALARY_SHARE_ACCESSED',
+          targetType: 'SHARE',
+          targetId: share.id,
+          createdAt: nowIso,
+        }),
+      ]);
+
+      // Strict server-side allowlisted response fields. Hidden fields are NEVER present.
+      const allowed = new Set(share.allowedFields);
+      const fields: SharedOfferPublicView['fields'] = {};
+      if (allowed.has('company')) fields.company = offer.companyName;
+      if (allowed.has('role')) fields.role = offer.roleTitle;
+      if (allowed.has('baseSalary')) {
+        fields.baseSalary = offer.baseSalary;
+        fields.currency = offer.currency;
+      }
+      if (allowed.has('bonus')) {
+        fields.bonus = offer.bonus;
+        fields.currency = offer.currency;
+      }
+      if (allowed.has('ctc')) {
+        fields.ctc = offer.ctc;
+        fields.currency = offer.currency;
+      }
+      if (allowed.has('joiningDate')) fields.joiningDate = offer.joiningDate;
+
+      const payload: SharedOfferPublicView = {
+        shareId: share.id,
+        offerVersion: share.offerVersion,
+        expiresAt: share.expiresAt,
+        watermarkText: `Shared with ${share.recipientEmail} • OfferTrust v${share.offerVersion}`,
+        fields,
+        issuerVerified: true,
+        isDemo: offer.isDemo,
+      };
+
+      res.json(payload);
+    })
   );
 
   return router;

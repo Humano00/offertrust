@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Building2, Clock, Lock, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, Building2, Clock, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AuditLogEntry, BlacklistEntry, Company, FraudReport } from '../../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
+import { SignInGate } from '../components/SignInGate';
 import { DemoBadge, GenericStatusBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -15,7 +17,7 @@ import {
 type ModTab = 'companies' | 'reports' | 'blacklist' | 'logs';
 
 export function ModeratorDashboard() {
-  const { user, mode, loading: authLoading, demoSignIn, openAuthModal } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<ModTab>('companies');
   const [companies, setCompanies] = useState<Company[]>([]);
   const [reports, setReports] = useState<FraudReport[]>([]);
@@ -23,6 +25,7 @@ export function ModeratorDashboard() {
   const [coldStartRequests, setColdStartRequests] = useState<AuditLogEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [reasonErrors, setReasonErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -51,14 +54,32 @@ export function ModeratorDashboard() {
     loadData();
   }, [loadData]);
 
+  const validateTypedReason = (itemId: string): string | null => {
+    const trimmed = (reasons[itemId] || '').trim();
+    if (trimmed.length < 5) {
+      const msg = 'Please enter a moderation reason of at least 5 characters.';
+      setReasonErrors((prev) => ({ ...prev, [itemId]: msg }));
+      setError(msg);
+      return null;
+    }
+    setReasonErrors((prev) => {
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    return trimmed;
+  };
+
   const handleCompanyDecision = async (
     companyId: string,
     status: 'APPROVED' | 'REJECTED' | 'SUSPENDED'
   ) => {
-    const reason = (reasons[companyId] || '').trim() || `Moderator marked company as ${status}`;
+    const reason = validateTypedReason(companyId);
+    if (!reason) return;
     setError('');
     try {
       await api.modModerateCompany(companyId, status, reason);
+      setReasons((prev) => ({ ...prev, [companyId]: '' }));
       setNotice(`Company updated to ${status}.`);
       await loadData();
     } catch (err) {
@@ -66,21 +87,49 @@ export function ModeratorDashboard() {
     }
   };
 
-  const handleReportDecision = async (reportId: string, decision: 'APPROVE' | 'REJECT') => {
-    const reason =
-      (reasons[reportId] || '').trim() ||
-      (decision === 'APPROVE'
-        ? 'Moderator verified recruitment fraud indicator.'
-        : 'Insufficient evidence for public blacklist.');
+  const handleReportDecision = async (
+    reportId: string,
+    decision: 'APPROVE' | 'REJECT',
+    overturn = false
+  ) => {
+    const reason = validateTypedReason(reportId);
+    if (!reason) return;
     setError('');
     try {
       await api.modModerateFraudReport(reportId, decision, reason);
+      setReasons((prev) => ({ ...prev, [reportId]: '' }));
       setNotice(
-        `Fraud report ${decision === 'APPROVE' ? 'approved & added to blacklist' : 'rejected'}.`
+        decision === 'APPROVE'
+          ? 'Fraud report approved & added to blacklist.'
+          : overturn
+            ? 'Report overturned and removed from active blacklist.'
+            : 'Fraud report rejected.'
       );
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Fraud moderation failed');
+    }
+  };
+
+  const handleBlacklistReview = async (
+    entryId: string,
+    normalizedValue: string,
+    active: boolean
+  ) => {
+    const reason = validateTypedReason(entryId);
+    if (!reason) return;
+    setError('');
+    try {
+      await api.modReviewBlacklistEntry(entryId, active, reason);
+      setReasons((prev) => ({ ...prev, [entryId]: '' }));
+      setNotice(
+        active
+          ? `Renewed ${normalizedValue} for 90 days.`
+          : `Deactivated ${normalizedValue}.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Blacklist review update failed');
     }
   };
 
@@ -95,32 +144,13 @@ export function ModeratorDashboard() {
 
   if (!user || user.role !== 'MODERATOR') {
     return (
-      <PageTransition>
-        <SpringCard className="max-w-md mx-auto p-8 text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-950 dark:text-white">Moderator Console</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Access is restricted by the server-side moderator allowlist.
-          </p>
-          {mode === 'local-demo' ? (
-            <SpringButton
-              onClick={() => demoSignIn('moderator@offertrust.demo')}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In as Demo Moderator
-            </SpringButton>
-          ) : (
-            <SpringButton
-              onClick={openAuthModal}
-              className="rounded-full bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 cursor-pointer"
-            >
-              Sign In
-            </SpringButton>
-          )}
-        </SpringCard>
-      </PageTransition>
+      <SignInGate
+        title="Moderator Console"
+        description="Access is restricted by the server-side moderator allowlist."
+        accent="amber"
+        demoEmail="moderator@offertrust.demo"
+        demoLabel="Sign In as Demo Moderator"
+      />
     );
   }
 
@@ -149,16 +179,8 @@ export function ModeratorDashboard() {
         />
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-4 text-xs font-medium text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 p-4 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-          {notice}
-        </div>
-      )}
+      {error && <Alert variant="error">{error}</Alert>}
+      {notice && <Alert variant="success">{notice}</Alert>}
 
       {activeTab === 'companies' && (
         <div className="space-y-5">
@@ -191,31 +213,52 @@ export function ModeratorDashboard() {
                       Rejected registrations are final — domain lock released for clean re-submission.
                     </div>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        placeholder="Moderation reason (min 5 chars)..."
-                        value={reasons[c.id] || ''}
-                        onChange={(e) => setReasons((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                        className="ot-input text-xs flex-1 min-w-[200px]"
-                      />
-                      <SpringButton
-                        onClick={() => handleCompanyDecision(c.id, 'APPROVED')}
-                        className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 cursor-pointer"
-                      >
-                        Approve
-                      </SpringButton>
-                      <SpringButton
-                        onClick={() => handleCompanyDecision(c.id, 'REJECTED')}
-                        className="rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3.5 py-1.5 font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
-                      >
-                        Reject
-                      </SpringButton>
-                      <SpringButton
-                        onClick={() => handleCompanyDecision(c.id, 'SUSPENDED')}
-                        className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-1.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
-                      >
-                        Suspend
-                      </SpringButton>
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor={`mod-company-reason-${c.id}`} className="sr-only">
+                          Moderation reason for {c.name}
+                        </label>
+                        <input
+                          id={`mod-company-reason-${c.id}`}
+                          placeholder="Required moderation reason (min 5 chars)..."
+                          value={reasons[c.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setReasons((prev) => ({ ...prev, [c.id]: val }));
+                            if (val.trim().length >= 5) {
+                              setReasonErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[c.id];
+                                return next;
+                              });
+                            }
+                          }}
+                          className="ot-input text-xs flex-1 min-w-[200px]"
+                        />
+                        <SpringButton
+                          onClick={() => handleCompanyDecision(c.id, 'APPROVED')}
+                          className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                        >
+                          Approve
+                        </SpringButton>
+                        <SpringButton
+                          onClick={() => handleCompanyDecision(c.id, 'REJECTED')}
+                          className="rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3.5 py-1.5 font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+                        >
+                          Reject
+                        </SpringButton>
+                        <SpringButton
+                          onClick={() => handleCompanyDecision(c.id, 'SUSPENDED')}
+                          className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-1.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
+                        >
+                          Suspend
+                        </SpringButton>
+                      </div>
+                      {reasonErrors[c.id] && (
+                        <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          {reasonErrors[c.id]}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -301,26 +344,93 @@ export function ModeratorDashboard() {
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <input
-                      placeholder="Moderation reason (min 5 chars)..."
-                      value={reasons[r.id] || ''}
-                      onChange={(e) => setReasons((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                      className="ot-input text-xs flex-1 min-w-[200px]"
-                    />
-                    <SpringButton
-                      onClick={() => handleReportDecision(r.id, 'APPROVE')}
-                      className="rounded-full bg-rose-600 px-3.5 py-1.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
-                    >
-                      Approve &amp; Blacklist
-                    </SpringButton>
-                    <SpringButton
-                      onClick={() => handleReportDecision(r.id, 'REJECT')}
-                      className="rounded-full border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.05] px-3.5 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.09] cursor-pointer"
-                    >
-                      Reject
-                    </SpringButton>
-                  </div>
+                  {(r.status === 'PENDING' || r.status === 'APPEALED') && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor={`mod-report-reason-${r.id}`} className="sr-only">
+                          Moderation reason for {r.normalizedValue}
+                        </label>
+                        <input
+                          id={`mod-report-reason-${r.id}`}
+                          placeholder="Required moderation reason (min 5 chars)..."
+                          value={reasons[r.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setReasons((prev) => ({ ...prev, [r.id]: val }));
+                            if (val.trim().length >= 5) {
+                              setReasonErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[r.id];
+                                return next;
+                              });
+                            }
+                          }}
+                          className="ot-input text-xs flex-1 min-w-[200px]"
+                        />
+                        <SpringButton
+                          onClick={() => handleReportDecision(r.id, 'APPROVE')}
+                          className="rounded-full bg-rose-600 px-3.5 py-1.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                        >
+                          Approve &amp; Blacklist
+                        </SpringButton>
+                        <SpringButton
+                          onClick={() => handleReportDecision(r.id, 'REJECT')}
+                          className="rounded-full border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.05] px-3.5 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.09] cursor-pointer"
+                        >
+                          Reject
+                        </SpringButton>
+                      </div>
+                      {reasonErrors[r.id] && (
+                        <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          {reasonErrors[r.id]}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {r.status === 'APPROVED' && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor={`mod-overturn-reason-${r.id}`} className="sr-only">
+                          Overturn reason for {r.normalizedValue}
+                        </label>
+                        <input
+                          id={`mod-overturn-reason-${r.id}`}
+                          placeholder="Required overturn reason (min 5 chars)..."
+                          value={reasons[r.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setReasons((prev) => ({ ...prev, [r.id]: val }));
+                            if (val.trim().length >= 5) {
+                              setReasonErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[r.id];
+                                return next;
+                              });
+                            }
+                          }}
+                          className="ot-input text-xs flex-1 min-w-[200px]"
+                        />
+                        <SpringButton
+                          onClick={() => handleReportDecision(r.id, 'REJECT', true)}
+                          className="rounded-full border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-1.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer"
+                        >
+                          Overturn and remove from blacklist
+                        </SpringButton>
+                      </div>
+                      {reasonErrors[r.id] && (
+                        <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          {reasonErrors[r.id]}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {r.status === 'REJECTED' && r.moderationReason && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                      <strong>Moderation Decision:</strong> {r.moderationReason}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -386,51 +496,48 @@ export function ModeratorDashboard() {
                     </span>
                   </div>
                   <p className="text-slate-600 dark:text-slate-300">{entry.reason}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      placeholder="Review decision reason..."
-                      value={reasons[entry.id] || ''}
-                      onChange={(e) =>
-                        setReasons((prev) => ({ ...prev, [entry.id]: e.target.value }))
-                      }
-                      className="ot-input text-xs flex-1 min-w-[200px]"
-                    />
-                    <SpringButton
-                      type="button"
-                      onClick={async () => {
-                        const reason =
-                          (reasons[entry.id] || '').trim() ||
-                          'Confirmed indicator remains active for next 90-day cycle.';
-                        try {
-                          await api.modReviewBlacklistEntry(entry.id, true, reason);
-                          setNotice(`Renewed ${entry.normalizedValue} for 90 days.`);
-                          await loadData();
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Review update failed');
-                        }
-                      }}
-                      className="rounded-full bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-500 cursor-pointer"
-                    >
-                      Keep (+90d)
-                    </SpringButton>
-                    <SpringButton
-                      type="button"
-                      onClick={async () => {
-                        const reason =
-                          (reasons[entry.id] || '').trim() ||
-                          'Indicator deactivated following periodic review.';
-                        try {
-                          await api.modReviewBlacklistEntry(entry.id, false, reason);
-                          setNotice(`Deactivated ${entry.normalizedValue}.`);
-                          await loadData();
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Deactivation failed');
-                        }
-                      }}
-                      className="rounded-full border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.05] px-3.5 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.09] cursor-pointer"
-                    >
-                      Deactivate
-                    </SpringButton>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap gap-2">
+                      <label htmlFor={`mod-blacklist-reason-${entry.id}`} className="sr-only">
+                        Review reason for {entry.normalizedValue}
+                      </label>
+                      <input
+                        id={`mod-blacklist-reason-${entry.id}`}
+                        placeholder="Required review reason (min 5 chars)..."
+                        value={reasons[entry.id] || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setReasons((prev) => ({ ...prev, [entry.id]: val }));
+                          if (val.trim().length >= 5) {
+                            setReasonErrors((prev) => {
+                              const next = { ...prev };
+                              delete next[entry.id];
+                              return next;
+                            });
+                          }
+                        }}
+                        className="ot-input text-xs flex-1 min-w-[200px]"
+                      />
+                      <SpringButton
+                        type="button"
+                        onClick={() => handleBlacklistReview(entry.id, entry.normalizedValue, true)}
+                        className="rounded-full bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                      >
+                        Keep (+90d)
+                      </SpringButton>
+                      <SpringButton
+                        type="button"
+                        onClick={() => handleBlacklistReview(entry.id, entry.normalizedValue, false)}
+                        className="rounded-full border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.05] px-3.5 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.09] cursor-pointer"
+                      >
+                        Deactivate
+                      </SpringButton>
+                    </div>
+                    {reasonErrors[entry.id] && (
+                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        {reasonErrors[entry.id]}
+                      </p>
+                    )}
                   </div>
                 </div>
               ))}

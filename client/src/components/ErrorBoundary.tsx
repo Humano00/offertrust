@@ -25,7 +25,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
         <div className="min-h-screen flex items-center justify-center bg-[#F6F8FC] dark:bg-[#07090F] px-4">
           <div className="ot-card max-w-md w-full p-8 text-center space-y-4">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
-              <AlertTriangle className="h-6 w-6" />
+              <AlertTriangle className="h-6 w-6" aria-hidden="true" />
             </div>
             <h1 className="text-xl font-bold text-slate-950 dark:text-white">
               Something went wrong
@@ -39,7 +39,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                 onClick={() => window.location.reload()}
                 className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Reload Page
               </button>
               <a

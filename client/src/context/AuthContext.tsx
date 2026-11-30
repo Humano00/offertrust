@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { Company, UserProfile } from '../../../shared/types';
 import { api, getStoredToken, setStoredToken, setTokenResolver } from '../lib/api';
 import {
@@ -128,30 +128,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void firebaseLogout();
   }, []);
 
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        company,
-        mode,
-        aiConfigured,
-        firebaseWebConfigured: isFirebaseWebConfigured,
-        loading,
-        authModalOpen,
-        openAuthModal,
-        closeAuthModal,
-        refreshAuth,
-        demoSignIn,
-        firebaseEmailSignIn,
-        firebaseEmailRegister,
-        firebaseGoogleSignIn,
-        firebaseSendPasswordReset,
-        signOut,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      company,
+      mode,
+      aiConfigured,
+      firebaseWebConfigured: isFirebaseWebConfigured,
+      loading,
+      authModalOpen,
+      openAuthModal,
+      closeAuthModal,
+      refreshAuth,
+      demoSignIn,
+      firebaseEmailSignIn,
+      firebaseEmailRegister,
+      firebaseGoogleSignIn,
+      firebaseSendPasswordReset,
+      signOut,
+    }),
+    [
+      user,
+      company,
+      mode,
+      aiConfigured,
+      loading,
+      authModalOpen,
+      openAuthModal,
+      closeAuthModal,
+      refreshAuth,
+      demoSignIn,
+      firebaseEmailSignIn,
+      firebaseEmailRegister,
+      firebaseGoogleSignIn,
+      firebaseSendPasswordReset,
+      signOut,
+    ]
   );
+
+  return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

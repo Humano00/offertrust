@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { CompanyStatus, FraudReportStatus } from '../../../shared/types.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { noStoreMiddleware } from '../middleware/cacheControl.js';
 import { generateId } from '../security/crypto.js';
 import { ModerationDecisionSchema, parsePaginationQuery } from '../security/validators.js';
-import { StoreNotFoundError } from '../store/sqliteStore.js';
 import type { DataStore } from '../store/types.js';
 
 const CompanyModerateSchema = z.object({
@@ -26,20 +26,20 @@ export function createModeratorRoutes(
 
   router.use(noStoreMiddleware, authMiddleware.requireAuth, authMiddleware.requireRole('MODERATOR'));
 
-  router.get('/companies', async (req, res, next) => {
-    try {
+  router.get(
+    '/companies',
+    asyncHandler(async (req, res) => {
       const status = typeof req.query.status === 'string'
         ? (req.query.status.toUpperCase() as CompanyStatus)
         : undefined;
       const companies = await store.listCompanies(status, parsePaginationQuery(req.query));
       res.json({ companies });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.post('/companies/:companyId/moderate', async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/companies/:companyId/moderate',
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const mod = req.user!;
       const companyId = String(req.params.companyId);
       const parsed = CompanyModerateSchema.safeParse(req.body);
@@ -69,29 +69,23 @@ export function createModeratorRoutes(
       );
 
       res.json({ company: updated });
-    } catch (err) {
-      if (err instanceof StoreNotFoundError) {
-        res.status(404).json({ error: err.message, code: 'NOT_FOUND' });
-        return;
-      }
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/fraud-reports', async (req, res, next) => {
-    try {
+  router.get(
+    '/fraud-reports',
+    asyncHandler(async (req, res) => {
       const status = typeof req.query.status === 'string'
         ? (req.query.status.toUpperCase() as FraudReportStatus)
         : undefined;
       const reports = await store.listFraudReports(status, parsePaginationQuery(req.query));
       res.json({ reports });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.post('/fraud-reports/:reportId/moderate', async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/fraud-reports/:reportId/moderate',
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const mod = req.user!;
       const reportId = String(req.params.reportId);
       const parsed = ModerationDecisionSchema.safeParse(req.body);
@@ -148,13 +142,12 @@ export function createModeratorRoutes(
       });
 
       res.json({ report: updated });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.post('/blacklist/:entryId/review', async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/blacklist/:entryId/review',
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const mod = req.user!;
       const entryId = String(req.params.entryId);
       const parsed = BlacklistReviewSchema.safeParse(req.body);
@@ -183,26 +176,20 @@ export function createModeratorRoutes(
       );
 
       res.json({ entry: updated });
-    } catch (err) {
-      if (err instanceof StoreNotFoundError) {
-        res.status(404).json({ error: err.message, code: 'NOT_FOUND' });
-        return;
-      }
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/blacklist', async (req, res, next) => {
-    try {
+  router.get(
+    '/blacklist',
+    asyncHandler(async (req, res) => {
       const entries = await store.listAllBlacklistEntries(parsePaginationQuery(req.query));
       res.json({ entries });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/cold-start-requests', async (req, res, next) => {
-    try {
+  router.get(
+    '/cold-start-requests',
+    asyncHandler(async (req, res) => {
       const { limit, offset } = parsePaginationQuery(req.query);
       const requests = await store.listAuditLogs({
         action: 'COLD_START_ISSUER_INVITE_REQUESTED',
@@ -210,13 +197,12 @@ export function createModeratorRoutes(
         offset,
       });
       res.json({ requests });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.post('/maintenance/purge-expired-shares', async (req: AuthenticatedRequest, res, next) => {
-    try {
+  router.post(
+    '/maintenance/purge-expired-shares',
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
       const mod = req.user!;
       const now = new Date().toISOString();
       const purgedCount = await store.purgeExpiredShares(now, {
@@ -230,20 +216,17 @@ export function createModeratorRoutes(
         createdAt: now,
       });
       res.json({ purgedCount });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
-  router.get('/audit-logs', async (req, res, next) => {
-    try {
+  router.get(
+    '/audit-logs',
+    asyncHandler(async (req, res) => {
       const { limit, offset } = parsePaginationQuery(req.query);
       const logs = await store.listAuditLogs({ limit, offset });
       res.json({ auditLogs: logs });
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   return router;
 }

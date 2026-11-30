@@ -20,8 +20,10 @@ import { createFraudRoutes } from './routes/fraudRoutes.js';
 import { createModeratorRoutes } from './routes/moderatorRoutes.js';
 import { createOfferRoutes } from './routes/offerRoutes.js';
 import { createShareRoutes } from './routes/shareRoutes.js';
+import { PdfValidationError } from './security/pdf.js';
 import { seedDemoDataIfEmpty } from './services/demoSeed.js';
 import { GeminiBackendAnalyzer, type AiAnalyzer } from './services/riskDetection.js';
+import { StoreConflictError, StoreNotFoundError } from './store/errors.js';
 import { FirestoreDataStore } from './store/firestoreStore.js';
 import { SqliteDataStore } from './store/sqliteStore.js';
 import type { DataStore } from './store/types.js';
@@ -82,9 +84,10 @@ export async function createApp(deps?: AppDependencies) {
           imgSrc: ["'self'", 'data:', 'https:'],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
-          frameAncestors: ["'none'"],
+          frameAncestors: config.frameAncestors,
         },
       },
+      xFrameOptions: false,
       crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
     })
   );
@@ -96,8 +99,10 @@ export async function createApp(deps?: AppDependencies) {
         ? false
         : [
             'http://localhost:5173',
+            'http://localhost:3000',
             'http://localhost:8080',
             'http://127.0.0.1:5173',
+            'http://127.0.0.1:3000',
             'http://127.0.0.1:8080',
           ];
 
@@ -122,6 +127,11 @@ export async function createApp(deps?: AppDependencies) {
   app.use('/api/fraud', createFraudRoutes(store, authMiddleware));
   app.use('/api/moderator', createModeratorRoutes(store, authMiddleware));
   app.use('/api/demo', createDemoRoutes());
+
+  // Unknown /api/* routes return JSON 404 instead of falling through to SPA/HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.', code: 'NOT_FOUND' });
+  });
 
   // Serve built frontend in production / single-app deployment
   const clientDistDir = path.resolve(process.cwd(), 'client', 'dist');
@@ -166,6 +176,20 @@ export async function createApp(deps?: AppDependencies) {
         return;
       }
       res.status(400).json({ error: 'File upload error.', code: 'UPLOAD_ERROR' });
+      return;
+    }
+
+    if (err instanceof PdfValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StoreNotFoundError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof StoreConflictError) {
+      const status = err.code === 'FORBIDDEN' ? 403 : err.statusCode;
+      res.status(status).json({ error: err.message, code: err.code });
       return;
     }
 

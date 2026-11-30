@@ -36,8 +36,22 @@ const mode: OfferTrustMode =
         ? 'firebase'
         : 'local-demo';
 
+const DEFAULT_FRAME_ANCESTORS = [
+  "'self'",
+  'https://aistudio.google.com',
+  'https://*.google.com',
+  'https://*.ai.studio',
+  'https://*.usercontent.goog',
+];
+
+function parseFrameAncestors(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) return DEFAULT_FRAME_ANCESTORS;
+  const parsed = raw.trim().split(/[\s,]+/).filter(Boolean);
+  return parsed.length > 0 ? parsed : DEFAULT_FRAME_ANCESTORS;
+}
+
 export const config = {
-  port: Number(process.env.PORT || 8080),
+  port: Number(process.env.PORT || 3000),
   nodeEnv,
   rawMode,
   mode,
@@ -47,6 +61,7 @@ export const config = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  frameAncestors: parseFrameAncestors(process.env.FRAME_ANCESTORS),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY, nodeEnv),
   hmacSecret:
     process.env.APP_HMAC_SECRET ||

@@ -89,7 +89,6 @@ export interface DataStore {
   reviseOfferAtomic(input: ReviseOfferInput): Promise<OfferRecord>;
   revokeOfferAtomic(input: RevokeOfferInput): Promise<OfferRecord>;
   getOfferById(offerId: string): Promise<OfferRecord | null>;
-  getOfferBySha256(sha256: string): Promise<OfferRecord | null>;
   getOfferByReference(offerReference: string, companyDomain?: string): Promise<OfferRecord | null>;
   listOffersByCompany(companyId: string, pagination?: ListPaginationOptions): Promise<OfferRecord[]>;
   listOffersByCandidateEmail(

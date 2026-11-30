@@ -5,6 +5,7 @@ import { FileUp, Fingerprint, Info, ShieldCheck, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { computeClientPdfPreview } from '../lib/hashPreview';
+import { Alert } from '../components/Alert';
 import {
   PageTransition,
   SPRING_BOUNCY,
@@ -170,18 +171,21 @@ export function VerifyOfferPage() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={SPRING_SNAPPY}
-                className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300"
               >
-                {error}
+                <Alert variant="error">{error}</Alert>
               </motion.div>
             )}
           </AnimatePresence>
 
           <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+            <label
+              htmlFor="offer-pdf-upload"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2"
+            >
               Offer PDF (Max 5 MB · Max 10 Pages)
             </label>
             <motion.label
+              htmlFor="offer-pdf-upload"
               animate={{
                 scale: dragActive ? 1.015 : 1,
               }}
@@ -197,7 +201,7 @@ export function VerifyOfferPage() {
                 const dropped = e.dataTransfer.files?.[0] || null;
                 void handleSelectFile(dropped);
               }}
-              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer ${
+              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer focus-within:ring-2 focus-within:ring-blue-600 focus-within:ring-offset-2 focus-within:border-blue-500 ${
                 dragActive
                   ? 'border-blue-500 bg-blue-500/10'
                   : file
@@ -212,7 +216,7 @@ export function VerifyOfferPage() {
                     : 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
                 }`}
               >
-                <FileUp className="h-5 w-5" />
+                <FileUp className="h-5 w-5" aria-hidden="true" />
               </div>
               <span className="text-sm font-bold text-slate-900 dark:text-white">
                 {file ? file.name : 'Drop offer PDF here or click to browse'}
@@ -223,9 +227,10 @@ export function VerifyOfferPage() {
                   : 'Binary signature & page limits checked server-side'}
               </span>
               <input
+                id="offer-pdf-upload"
                 type="file"
                 accept="application/pdf,.pdf"
-                className="hidden"
+                className="sr-only"
                 onChange={(e) => void handleSelectFile(e.target.files?.[0] || null)}
               />
             </motion.label>
@@ -248,10 +253,14 @@ export function VerifyOfferPage() {
 
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label
+                htmlFor="verify-offer-reference"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+              >
                 Offer Reference (Optional Lookup)
               </label>
               <input
+                id="verify-offer-reference"
                 type="text"
                 placeholder="e.g., NS-2026-8841"
                 value={offerReference}
@@ -260,10 +269,14 @@ export function VerifyOfferPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              <label
+                htmlFor="verify-company-domain"
+                className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+              >
                 Company Domain (Optional Scope)
               </label>
               <input
+                id="verify-company-domain"
                 type="text"
                 placeholder="e.g., northstar-demo.example"
                 value={companyDomain}
@@ -274,10 +287,14 @@ export function VerifyOfferPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+            <label
+              htmlFor="verify-sender-email"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
               Sender Email (Optional Scam &amp; Blacklist Check)
             </label>
             <input
+              id="verify-sender-email"
               type="email"
               placeholder="recruiter@company.com"
               value={senderEmail}
@@ -286,7 +303,10 @@ export function VerifyOfferPage() {
             />
           </div>
 
-          <label className="ot-subcard flex items-start justify-between gap-4 p-3.5 cursor-pointer">
+          <label
+            htmlFor="verify-include-ai"
+            className="ot-subcard flex items-start justify-between gap-4 p-3.5 cursor-pointer"
+          >
             <div className="flex items-start gap-2.5">
               <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
               <div>
@@ -299,6 +319,7 @@ export function VerifyOfferPage() {
               </div>
             </div>
             <input
+              id="verify-include-ai"
               type="checkbox"
               checked={includeAi}
               onChange={(e) => setIncludeAi(e.target.checked)}

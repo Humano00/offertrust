@@ -2,10 +2,14 @@ import type {
   AuditLogEntry,
   BlacklistEntry,
   Company,
+  CompanyFraudReportSummary,
+  DemoInfoResponse,
   FraudIndicatorType,
   FraudReport,
   HrMember,
   OfferRecord,
+  PublicBlacklistEntry,
+  SalaryShareSummary,
   SharedOfferPublicView,
   ShareableField,
   UserProfile,
@@ -99,17 +103,7 @@ export const api = {
       }
     ),
 
-  getDemoInfo: () =>
-    apiFetch<{
-      isDemo: boolean;
-      notice: string;
-      demoAccounts: { role: string; email: string; label: string }[];
-      demoOfferReference: string;
-      demoCompanyDomain: string;
-      demoShareToken: string;
-      demoShareRecipientEmail: string;
-      demoShareOtp: string;
-    }>('/api/demo/info'),
+  getDemoInfo: () => apiFetch<DemoInfoResponse>('/api/demo/info'),
 
   fetchDemoSamplePdf: async (kind: 'original' | 'modified' | 'revoked' | 'scam'): Promise<File> => {
     const res = await fetch(`/api/demo/sample-pdf/${kind}`);
@@ -160,17 +154,7 @@ export const api = {
     expiresInDays: number;
   }) =>
     apiFetch<{
-      share: {
-        id: string;
-        offerId: string;
-        offerVersion: number;
-        recipientEmail: string;
-        allowedFields: ShareableField[];
-        expiresAt: string;
-        revoked: boolean;
-        accessCount: number;
-        createdAt: string;
-      };
+      share: SalaryShareSummary;
       shareToken: string;
       demoRecipientOtp?: string;
       demoNotice?: string;
@@ -180,22 +164,7 @@ export const api = {
     }),
 
   listSharesForOffer: (offerId: string) =>
-    apiFetch<{
-      shares: {
-        id: string;
-        offerId: string;
-        offerVersion: number;
-        recipientEmail: string;
-        allowedFields: ShareableField[];
-        expiresAt: string;
-        revoked: boolean;
-        revokedAt?: string;
-        accessCount: number;
-        lastAccessedAt?: string;
-        demoRecipientOtp?: string;
-        createdAt: string;
-      }[];
-    }>(`/api/shares/offer/${offerId}`),
+    apiFetch<{ shares: SalaryShareSummary[] }>(`/api/shares/offer/${offerId}`),
 
   revokeShare: (shareId: string) =>
     apiFetch<{ share: { id: string; revoked: boolean } }>(`/api/shares/${shareId}/revoke`, {
@@ -256,7 +225,7 @@ export const api = {
     }),
 
   getBlacklist: (type?: FraudIndicatorType) =>
-    apiFetch<{ entries: Omit<BlacklistEntry, 'sourceReportId' | 'approvedByUid'>[] }>(
+    apiFetch<{ entries: PublicBlacklistEntry[] }>(
       `/api/fraud/blacklist${type ? `?type=${type}` : ''}`
     ),
 
@@ -275,18 +244,7 @@ export const api = {
   getMyFraudReports: () => apiFetch<{ reports: FraudReport[] }>('/api/fraud/reports/my'),
 
   getCompanyFraudReports: () =>
-    apiFetch<{
-      reports: {
-        id: string;
-        indicatorType: FraudIndicatorType;
-        normalizedValue: string;
-        status: string;
-        description: string;
-        moderationReason?: string;
-        companyAppealNote?: string;
-        createdAt: string;
-      }[];
-    }>('/api/fraud/company-reports'),
+    apiFetch<{ reports: CompanyFraudReportSummary[] }>('/api/fraud/company-reports'),
 
   appealFraudReport: (reportId: string, appealNote: string) =>
     apiFetch<{ report: FraudReport }>(`/api/fraud/reports/${reportId}/appeal`, {

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { VerificationResultResponse } from '../../../shared/types';
 import { api } from '../lib/api';
+import { Alert } from '../components/Alert';
 import { DemoBadge, GenericStatusBadge, VerdictBadge } from '../components/StatusBadge';
 import {
   PageTransition,
@@ -210,38 +211,59 @@ export function VerificationResultPage() {
               Invite Employer to OfferTrust
             </h2>
             {inviteDone ? (
-              <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 p-3 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                {inviteDone}
-              </div>
+              <Alert variant="success">{inviteDone}</Alert>
             ) : (
               <>
-                {inviteError && (
-                  <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
-                    {inviteError}
-                  </div>
-                )}
+                {inviteError && <Alert variant="error">{inviteError}</Alert>}
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <input
-                    required
-                    placeholder="Company Name"
-                    value={inviteCompany}
-                    onChange={(e) => setInviteCompany(e.target.value)}
-                    className="ot-input"
-                  />
-                  <input
-                    required
-                    placeholder="company.com"
-                    value={inviteDomain}
-                    onChange={(e) => setInviteDomain(e.target.value)}
-                    className="ot-input"
-                  />
-                  <input
-                    type="email"
-                    placeholder="HR Email (optional)"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    className="ot-input"
-                  />
+                  <div>
+                    <label
+                      htmlFor="invite-company-name"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Company Name
+                    </label>
+                    <input
+                      id="invite-company-name"
+                      required
+                      placeholder="Company Name"
+                      value={inviteCompany}
+                      onChange={(e) => setInviteCompany(e.target.value)}
+                      className="ot-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="invite-company-domain"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Company Domain
+                    </label>
+                    <input
+                      id="invite-company-domain"
+                      required
+                      placeholder="company.com"
+                      value={inviteDomain}
+                      onChange={(e) => setInviteDomain(e.target.value)}
+                      className="ot-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="invite-hr-email"
+                      className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      HR Email (Optional)
+                    </label>
+                    <input
+                      id="invite-hr-email"
+                      type="email"
+                      placeholder="HR Email (optional)"
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      className="ot-input"
+                    />
+                  </div>
                 </div>
                 <SpringButton
                   type="submit"

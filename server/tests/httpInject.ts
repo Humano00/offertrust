@@ -5,6 +5,7 @@ import type { Express } from 'express';
 export interface InjectedResponse {
   status: number;
   headers: Record<string, string>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Supertest-compatible dynamic test response payload
   body: any;
   rawBody: Buffer;
 }
@@ -117,6 +118,7 @@ export class InjectBuilder {
     if (payloadBuf.length > 0) {
       req.push(payloadBuf);
     }
+    req.complete = true;
     req.push(null);
 
     const res = new http.ServerResponse(req);
@@ -141,7 +143,7 @@ export class InjectBuilder {
         }
 
         const contentType = resHeaders['content-type'] || '';
-        let parsedBody: any = rawBody;
+        let parsedBody: unknown = rawBody;
         if (contentType.includes('application/json') && rawBody.length > 0) {
           try {
             parsedBody = JSON.parse(rawBody.toString('utf8'));

@@ -52,12 +52,12 @@ const CONTROLS = [
   {
     icon: Fingerprint,
     title: 'Exact SHA-256 Only',
-    desc: 'Text extraction, fuzzy similarity, or reference numbers can never mark an offer VERIFIED. Original PDF bytes are hashed after magic-byte, 5 MB, and 10-page checks and are never permanently stored.',
+    desc: 'Text extraction, fuzzy similarity, or reference numbers can never mark an offer VERIFIED. Original PDF bytes are hashed after magic-byte, 5 MB, and 10-page checks and are never saved permanently to disk or the database.',
   },
   {
     icon: Database,
     title: 'Zero Direct Database Access',
-    desc: 'Cloud Firestore denies all direct client reads and writes. Every mutation and authorization check flows exclusively through the Express backend via Firebase Admin SDK.',
+    desc: 'In Firebase mode, Cloud Firestore security rules deny direct client reads and writes so all access flows through the Express backend via Firebase Admin SDK. In local-demo mode, the server manages a local SQLite database with no direct browser access.',
   },
   {
     icon: KeyRound,
@@ -76,8 +76,8 @@ const CONTROLS = [
   },
   {
     icon: ShieldCheck,
-    title: 'GDPR-Style User Controls',
-    desc: 'Candidates can export their profile, offers, shares, and fraud reports as JSON or delete their account at any time, immediately revoking all active salary shares.',
+    title: 'Data Export and Deletion Controls',
+    desc: 'Candidates can export their profile, offers, shares, and fraud reports as JSON or delete their account at any time, immediately revoking active salary shares.',
   },
 ];
 
