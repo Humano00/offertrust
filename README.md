@@ -97,3 +97,11 @@ In `OFFERTRUST_MODE=local-demo`, OfferTrust uses Node's built-in `node:sqlite` d
 - **Single-instance in-memory state in demo/runtime**: `node:sqlite`, `express-rate-limit` memory counters, the 64-entry PDF parse cache, and the 100-entry Gemini response cache live per server instance.
 - **Manual cleanup / no outbound email service**: Expired salary share deletion runs on demand via the moderator maintenance endpoint rather than an automatic background cron; demo notifications and cold-start employer invitations are logged/returned in-app without an external SMTP/email integration.
 - **Transitive dependency audit advisories**: Existing `firebase`, `firebase-admin`, and `zod` major pins carry upstream `npm audit` advisories (`@grpc/grpc-js`, `uuid`, `zod`) that require breaking major version upgrades (`npm audit fix --force`).
+- **Passwordless demo login**: In local-demo mode anyone can sign in with any demo role, including moderator. It is for evaluation only.
+- **Demo data is temporary**: The demo SQLite database is per server instance and can reset on restart or redeploy.
+- **Firebase mode not live-tested**: It has not been tested against a real Firebase project.
+- **Integrity tag scope**: HMAC integrity tags do not cover salary fields.
+- **Browser storage**: The auth token is kept in localStorage.
+- **Text-only fraud evidence**: Reports accept a written summary, not file attachments.
+- **Screenshots**: Salary share recipients can still screenshot what they see.
+- **Framing**: The Content Security Policy allows embedding by Google AI Studio origins.
