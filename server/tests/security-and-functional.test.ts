@@ -1286,6 +1286,10 @@ test('27. GeminiBackendAnalyzer enforces timeout fallback and bounded LRU cache 
 
   const timedOut = await timeoutAnalyzer.analyze(makeInput('slow'));
   assert.equal(timedOut.providerStatus, 'FAILED');
+  assert.equal(
+    timedOut.errorMessage,
+    'AI analysis is unavailable right now. Deterministic risk checks remain active.'
+  );
   assert.equal(slowCalls, 1);
 
   const recovered = await timeoutAnalyzer.analyze(makeInput('slow'));

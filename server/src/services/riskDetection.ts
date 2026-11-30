@@ -244,14 +244,17 @@ export class GeminiBackendAnalyzer implements AiAnalyzer {
       this.setCached(cacheKey, result);
       return result;
     } catch (err) {
+      // Provider error details stay in server logs and are never sent to clients.
+      console.warn(
+        '[OfferTrust] Gemini analysis failed:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
       return {
         available: false,
         providerStatus: 'FAILED',
         disclaimer: AI_DISCLAIMER,
         errorMessage:
-          err instanceof Error
-            ? `AI analysis unavailable: ${err.message}`
-            : 'AI analysis unavailable.',
+          'AI analysis is unavailable right now. Deterministic risk checks remain active.',
       };
     }
   }
